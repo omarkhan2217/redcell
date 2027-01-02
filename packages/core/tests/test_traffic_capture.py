@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 
 import pytest
+from redcell_core.engine.browser import navigation_view
 from redcell_core.engine.run import recording
 from redcell_core.engine.run.recording import MAX_REQUESTS_PER_COMMAND, RecordingMixin, http_requests
 
@@ -159,6 +160,28 @@ async def test_capture_single_curl_keeps_output(monkeypatch):
     data = rows[0][1]
     assert (data["method"], data["url"], data["response_body"], data["status"]) == (
         "GET", "http://t.example/", "<html>", 0)
+
+
+async def test_capture_length_is_the_full_command_output(monkeypatch):
+    rows = _capture_rows(monkeypatch)
+    await _Runner()._capture_traffic("run_command", {"command": "curl -s http://t.example/"}, {"output": "a" * 10000})
+    data = rows[0][1]
+    assert data["length"] == "10000"
+    assert len(data["response_body"]) == 4000
+
+
+@pytest.mark.parametrize("headers,length", [
+    ({"content-type": "text/html", "content-length": "51234"}, "51234"),
+    ({"content-length": "0"}, "0"),
+    ({"content-type": "text/html"}, ""),
+])
+async def test_capture_page_length_comes_from_the_header(monkeypatch, headers, length):
+    rows = _capture_rows(monkeypatch)
+    await _Runner()._capture_traffic("browser_open", {"url": "http://t/"},
+                                     navigation_view({"title": "Login", "status": 200, "headers_raw": [
+                                         {"name": name, "value": value} for name, value in headers.items()]}))
+    assert rows[0][1]["length"] == length
+    assert rows[0][1]["response_body"] == "Login"
 
 
 async def test_capture_skips_lines_without_requests(monkeypatch):

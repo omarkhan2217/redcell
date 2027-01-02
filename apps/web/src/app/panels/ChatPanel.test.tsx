@@ -66,6 +66,8 @@ const h = vi.hoisted(() => {
       history: runHistory,
       subscribe: vi.fn(() => () => undefined),
       send,
+      queue: vi.fn(async () => []),
+      replyInProgress: vi.fn(async () => ({ messageId: null })),
     },
     runs: {
       list: vi.fn(async () => runs),
@@ -1318,7 +1320,6 @@ describe('inline approvals in chat', () => {
     await waitFor(() =>
       expect(h.api.interceptions.decideEvent).toHaveBeenCalledWith('ses-1', 'ie-1', {
         status: 'approved',
-        decidedBy: 'human',
         approveToolForRun: true,
       }),
     );

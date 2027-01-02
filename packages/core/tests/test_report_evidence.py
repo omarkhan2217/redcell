@@ -545,6 +545,16 @@ def test_captured_traffic_keeps_its_text_and_marks_every_cut_part():
     assert box.count("[truncated, 100 more characters]") == 1
 
 
+def test_a_long_collected_value_says_how_much_is_cut(monkeypatch):
+    shown = []
+    verbatim = pdf_mod._verbatim
+    monkeypatch.setattr(pdf_mod, "_verbatim", lambda text, style: shown.append(text) or verbatim(text, style))
+    loot = [SimpleNamespace(kind="token", label="api", value=value, source=None) for value in ("a" * 60, "b" * 100)]
+    build_pdf(_ctx([], loot=loot))
+    assert "a" * 60 in shown
+    assert "b" * 60 + "\n[truncated, 40 more characters]" in shown
+
+
 async def test_finding_create_stores_vector_and_references():
     from redcell_core.db import session_scope
     from redcell_core.models.session import Session

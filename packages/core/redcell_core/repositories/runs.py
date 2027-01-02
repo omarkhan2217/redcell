@@ -6,7 +6,7 @@ from sqlalchemy import case, cast, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Event, Run, Session
+from ..models import Event, Run, Session, SessionServer
 from ..run_names import default_run_name
 from . import ids
 
@@ -50,11 +50,68 @@ async def live_for_session(s: AsyncSession, sid: str) -> list[Run]:
     return list((await s.scalars(stmt)).all())
 
 
+def machines_of(kind: str, server_id: str | None, attached: list[tuple[str, str]]) -> set[str | None]:
+    """The servers a session's runs work on. None stands for the host REDCELL itself runs on."""
+    roles = {role for _, role in attached}
+    machines: set[str | None] = {sid for sid, _ in attached}
+    if server_id:
+        machines.add(server_id)
+    elif "execution" not in roles and not (kind == "mobile" and "mobile" in roles):
+        machines.add(None)
+    return machines
+
+
+async def live_on_machine(s: AsyncSession, server_id: str | None) -> int:
+    """How many live runs work on this server, or on REDCELL's own host when it is None."""
+    rows = (await s.execute(
+        select(Run.session_id, Session.kind, Session.server_id)
+        .join(Session, Session.id == Run.session_id, isouter=True)
+        .where(Run.status.in_(LIVE_STATUSES)))).all()
+    attached: dict[str, list[tuple[str, str]]] = {}
+    if rows:
+        links = select(SessionServer).where(SessionServer.session_id.in_({r.session_id for r in rows}))
+        for link in (await s.scalars(links)).all():
+            attached.setdefault(link.session_id, []).append((link.server_id, link.role))
+    return sum(server_id in machines_of(r.kind or "", r.server_id, attached.get(r.session_id, [])) for r in rows)
+
+
+async def live_ids_for_sessions(s: AsyncSession, sids: list[str]) -> dict[str, list[str]]:
+    if not sids:
+        return {}
+    stmt = (
+        select(Run.session_id, Run.id)
+        .where(Run.session_id.in_(sids), Run.status.in_(LIVE_STATUSES))
+        .order_by(Run.session_id, Run.started_at.desc(), Run.id.desc())
+    )
+    grouped: dict[str, list[str]] = {sid: [] for sid in sids}
+    for sid, rid in (await s.execute(stmt)).all():
+        grouped.setdefault(sid, []).append(rid)
+    return grouped
+
+
 async def latest_status(s: AsyncSession, sid: str) -> str | None:
     """The status of the session's live run, or of its newest run when none is live."""
     rank = case((Run.status == "running", 0), (Run.status == "queued", 1), (Run.status == "paused", 2), else_=3)
     return await s.scalar(select(Run.status).where(Run.session_id == sid, Run.kind != PLANNING)
                           .order_by(rank, Run.started_at.desc(), Run.id.desc()).limit(1))
+
+
+async def latest_statuses(s: AsyncSession, sids: list[str]) -> dict[str, str]:
+    """The status of each session's live run, or of its newest run when none is live."""
+    if not sids:
+        return {}
+    rank = case((Run.status == "running", 0), (Run.status == "queued", 1), (Run.status == "paused", 2), else_=3)
+    rn = func.row_number().over(
+        partition_by=Run.session_id,
+        order_by=(rank, Run.started_at.desc(), Run.id.desc()),
+    ).label("rn")
+    ranked = (
+        select(Run.session_id, Run.status, rn)
+        .where(Run.session_id.in_(sids), Run.kind != PLANNING)
+        .subquery()
+    )
+    stmt = select(ranked.c.session_id, ranked.c.status).where(ranked.c.rn == 1)
+    return {sid: status for sid, status in (await s.execute(stmt)).all()}
 
 
 async def get(s: AsyncSession, rid: str) -> Run | None:

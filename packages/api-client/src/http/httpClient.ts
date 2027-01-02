@@ -373,6 +373,11 @@ export function createHttpClient(baseUrl: string, rawWsUrl: string, options: Htt
         ...(opts?.priority ? { priority: true } : {}),
         ...(opts?.playbooks?.length ? { playbooks: opts.playbooks } : {}),
       })),
+      queue: (runId) => req(`/runs/${runId}/chat/queue`),
+      unqueue: (runId, messageId) => req(`/runs/${runId}/chat/queue/${messageId}`, { method: 'DELETE' }),
+      sendQueued: (runId, messageId) => req(`/runs/${runId}/chat/queue/${messageId}/send`, { method: 'POST' }),
+      replyInProgress: (runId) => req(`/runs/${runId}/chat/reply`),
+      stopReply: (runId, messageId) => req(`/runs/${runId}/chat/stop`, json(messageId ? { messageId } : {})),
       transcribe: (runId, fileId) => req(`/runs/${runId}/chat/transcribe`, json({ fileId })),
       speech: async (messageId) => {
         const res = await call(`/chat/${encodeURIComponent(messageId)}/speech`, {
@@ -482,6 +487,8 @@ export function createHttpClient(baseUrl: string, rawWsUrl: string, options: Htt
       updateHistory: () => req('/system/update/history'),
       kali: () => req('/system/kali'),
       mobile: () => req('/system/mobile'),
+      diskUsage: (machine) => req(`/system/disk/${encodeURIComponent(machine)}`),
+      cleanUpDisk: (machine, images) => req(`/system/disk/${encodeURIComponent(machine)}/cleanup`, json({ images })),
     },
     notifications: {
       list: (params) => req(`/notifications${qs(params)}`),

@@ -183,3 +183,25 @@ def test_status_verify_and_merge_record_audit_history(api):
     assert [h["action"] for h in dup_hist] == ["created", "status_changed"]
     assert dup_hist[1]["actor"] == "admin"
     assert dup_hist[1]["changes"] == {"status": {"from": "candidate", "to": "dismissed"}}
+
+
+def test_list_findings_validates_severity_and_status_filters(api):
+    high = _create(api, title="High cand", severity="high").json()
+    low = _create(api, title="Low verified", severity="low").json()
+    assert api.post(f"/api/v1/findings/{low['id']}/verify").status_code == 200
+
+    by_sev = api.get(f"/api/v1/sessions/{api.sid}/findings", params={"severity": "high"})
+    assert by_sev.status_code == 200
+    assert [f["id"] for f in by_sev.json()] == [high["id"]]
+
+    by_status = api.get(f"/api/v1/sessions/{api.sid}/findings", params={"status": "verified"})
+    assert by_status.status_code == 200
+    assert [f["id"] for f in by_status.json()] == [low["id"]]
+
+    bad_sev = api.get(f"/api/v1/sessions/{api.sid}/findings", params={"severity": "High"})
+    assert bad_sev.status_code == 422
+    assert "high" in bad_sev.text
+
+    bad_status = api.get(f"/api/v1/sessions/{api.sid}/findings", params={"status": "open"})
+    assert bad_status.status_code == 422
+    assert "candidate" in bad_status.text

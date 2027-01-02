@@ -115,6 +115,11 @@ class ControlMixin:
                             "ignored an operator answer without a valid signature in run %s", self.run_id)
                         continue
                     used.add(nonce)
+                    state = await steer.take_answer(self.run_id, str(data.get("id")))
+                    if state == "withdrawn":
+                        return None
+                    if state != "taken":
+                        continue
                     text = data.get("text")
                     attached = await self._accept_operator_playbooks(data.get("playbooks"))
                     if attached:

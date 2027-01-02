@@ -6,6 +6,7 @@ frida is reached over an adb-forwarded port."""
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass
 
 FRIDA_PORT = 27042
@@ -35,12 +36,21 @@ def _q(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+def _device_arg(s: str) -> str:
+    """One argument for a device command, quoted for the local shell and again for the device shell."""
+    return shlex.quote(shlex.quote(s))
+
+
 def adb(rest: str, serial: str = DEVICE_SERIAL) -> str:
     return f"adb -s {serial} {rest}"
 
 
 def connect(serial: str = DEVICE_SERIAL) -> str:
     return f"adb connect {serial} >/dev/null 2>&1"
+
+
+def _must(command: str, step: str) -> str:
+    return f"{command} || {{ echo 'frida_setup failed: {step}'; exit 1; }}"
 
 
 def frida_setup_script(version: str, abi: str, serial: str = DEVICE_SERIAL) -> str:
@@ -50,14 +60,15 @@ def frida_setup_script(version: str, abi: str, serial: str = DEVICE_SERIAL) -> s
         f"adb -s {serial} root >/dev/null 2>&1 || true",
         "sleep 2",
         connect(serial),
-        f"curl -fsSL {_q(url)} -o /tmp/fs.xz",
-        "xz -d -f /tmp/fs.xz",
-        f"adb -s {serial} push /tmp/fs /data/local/tmp/frida-server >/dev/null 2>&1",
-        f"adb -s {serial} shell chmod 755 /data/local/tmp/frida-server",
+        _must(f"curl -fsSL {_q(url)} -o /tmp/fs.xz", "download"),
+        _must("xz -d -f /tmp/fs.xz", "unpack"),
+        _must(f"adb -s {serial} push /tmp/fs /data/local/tmp/frida-server >/dev/null", "push"),
+        _must(f"adb -s {serial} shell chmod 755 /data/local/tmp/frida-server", "chmod"),
         f"adb -s {serial} shell 'pkill -f frida-server >/dev/null 2>&1 || true'",
         f"adb -s {serial} shell 'nohup /data/local/tmp/frida-server >/dev/null 2>&1 &'",
         "sleep 3",
-        f"adb -s {serial} forward tcp:{FRIDA_PORT} tcp:{FRIDA_PORT} >/dev/null 2>&1",
+        _must(f"adb -s {serial} forward tcp:{FRIDA_PORT} tcp:{FRIDA_PORT} >/dev/null", "forward"),
+        _must(f"timeout 15 {frida_ps()} >/dev/null", "server check"),
         f"echo frida-server {version} started",
     ])
 
@@ -98,7 +109,7 @@ def packages(third_party_only: bool = True) -> str:
 
 
 def launch(package: str) -> str:
-    return adb(f"shell monkey -p {_q(package)} -c android.intent.category.LAUNCHER 1")
+    return adb(f"shell monkey -p {_device_arg(package)} -c android.intent.category.LAUNCHER 1")
 
 
 def device_shell(command: str) -> str:
@@ -106,21 +117,26 @@ def device_shell(command: str) -> str:
 
 
 def input_action(kind: str, value: str) -> str:
-    if kind == "tap":
-        return adb(f"shell input tap {value}")
     if kind == "text":
-        return adb(f"shell input text {_q(value)}")
-    if kind == "key":
-        return adb(f"shell input keyevent {_q(value)}")
-    return adb(f"shell input {kind} {_q(value)}")
+        # Android's `input text` interprets %s as space and runs inside the device shell.
+        encoded = value.replace(" ", "%s")
+        return adb(f"shell {_q(f'input text {_q(encoded)}')}")
+    args = ["keyevent" if kind == "key" else kind, *value.split()]
+    return adb(f"shell input {' '.join(_device_arg(a) for a in args)}")
+
+
+def _adb_b64(rest: str) -> str:
+    tmp = "/tmp/rc-mobile-$$.b64"
+    return (f"{adb(rest)} > {tmp} || {{ rc=$?; rm -f {tmp}; exit $rc; }}; "
+            f"base64 -w0 < {tmp}; rc=$?; rm -f {tmp}; exit $rc")
 
 
 def pull_b64(remote_path: str) -> str:
-    return adb(f"exec-out cat {_q(remote_path)} | base64 -w0")
+    return _adb_b64(f"shell -T {_q(f'cat -- {_q(remote_path)}')}")
 
 
 def screencap_b64() -> str:
-    return adb("exec-out screencap -p | base64 -w0")
+    return _adb_b64("shell -T screencap -p")
 
 
 @dataclass

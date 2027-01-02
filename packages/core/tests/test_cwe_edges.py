@@ -72,3 +72,35 @@ class TestPolicyEdgeCases:
     def test_deprecated_entry_reports_its_status(self):
         verdict = validate_cwe("CWE-1187")
         assert verdict.status == "Deprecated"
+
+
+class TestSpellingVariants:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("CWE-079", "CWE-79"),
+            ("CWE 89", "CWE-89"),
+            ("CWE89", "CWE-89"),
+            ("CWE_89", "CWE-89"),
+            ("cwe 089", "CWE-89"),
+            ("079", "CWE-79"),
+            ("CWE-0", "CWE-0"),
+            ("see 89", None),
+        ],
+    )
+    def test_normalize_spelling_variants(self, raw, expected):
+        assert normalize_cwe_id(raw) == expected
+
+    @pytest.mark.parametrize("raw", ["CWE-079", "CWE 89", "CWE89", "CWE_89"])
+    def test_validate_spelling_variants_hit_catalog(self, raw):
+        assert validate_cwe(raw).valid is True
+
+    @pytest.mark.parametrize("prefix", ["", "CWE-"])
+    def test_very_long_numbers_do_not_raise(self, prefix):
+        assert normalize_cwe_id(prefix + "0" * 5000) == "CWE-0"
+        assert validate_cwe(prefix + "9" * 5000).valid is False
+
+    def test_non_cwe_text_with_number_is_invalid(self):
+        verdict = validate_cwe("see 89")
+        assert verdict.valid is False
+        assert verdict.normalized is None

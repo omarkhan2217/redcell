@@ -4,8 +4,10 @@ import asyncio
 import json
 
 import pytest
+import redis.asyncio as redis
 from redcell_core import steer
 from redcell_core.bus import chat_channel
+from redcell_core.config import settings
 from redcell_core.db import session_scope
 from redcell_core.engine.runner import LiveRunner
 from redcell_core.repositories import runs as runs_repo
@@ -16,6 +18,14 @@ from redcell_core.skills import clear_cache
 
 SQLI = "SQL injection testing"
 UPLOAD = "File upload and path traversal"
+
+
+@pytest.fixture(autouse=True)
+async def _fresh_redis(monkeypatch):
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    monkeypatch.setattr(steer, "_r", client)
+    yield
+    await client.aclose()
 
 
 async def _runner() -> LiveRunner:
@@ -54,7 +64,12 @@ class _ChatBus:
         return None
 
     async def subscribe(self, channel):
+        run_id = channel.removeprefix("chat:")
         for answer in self.answers:
+            async with asyncio.timeout(5):
+                while (token := await steer.awaiting_token(run_id)) is None:
+                    await asyncio.sleep(0.02)
+            assert await steer.offer_answer(run_id, token, answer["id"])
             yield json.dumps(answer)
 
 
@@ -169,7 +184,7 @@ async def test_a_restarted_runner_still_applies_the_playbooks_from_state(monkeyp
 async def test_an_answer_with_new_playbooks_does_not_rearm_carried_ones(monkeypatch):
     r = await _runner()
     r.bus = _ChatBus([signed(chat_channel(r.run_id), {
-        "role": "operator", "text": "use uploads too", "playbooks": [UPLOAD]})])
+        "id": "msg-answer", "role": "operator", "text": "use uploads too", "playbooks": [UPLOAD]})])
     after = await r._act({"messages": [], "operator_playbooks": [SQLI], "pending": _turn(
         _call(0, "delegate", agent="executor", objective="map the open ports"),
         _call(1, "ask_operator", question="Anything else?"),

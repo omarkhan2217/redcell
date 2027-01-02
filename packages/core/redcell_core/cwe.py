@@ -46,15 +46,15 @@ def normalize_cwe_id(raw: object) -> str | None:
     # Handle CWE-CWE-<n> prefix (nuclei scanner emits this)
     text = re.sub(r"^CWE-CWE-", "CWE-", text, flags=re.IGNORECASE)
 
-    # Try to match CWE-<n> or just <n>
-    match = re.match(r"^CWE-(\d+)(?:$|\s*[:(,]|\s)", text, flags=re.IGNORECASE)
+    # Try to match CWE-<n>, CWE <n>, CWE_<n>, or CWE<n>
+    match = re.match(r"^CWE[-\s_]*(\d+)(?:$|\s*[:(,]|\s)", text, flags=re.IGNORECASE)
     if match:
-        return f"CWE-{match.group(1)}"
+        return f"CWE-{match.group(1).lstrip('0') or '0'}"
 
     # Try bare number
     match = re.match(r"^(\d+)$", text)
     if match:
-        return f"CWE-{match.group(1)}"
+        return f"CWE-{match.group(1).lstrip('0') or '0'}"
 
     return None
 

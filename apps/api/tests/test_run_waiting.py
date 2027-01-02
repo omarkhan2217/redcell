@@ -81,7 +81,15 @@ def test_waiting_run_is_reported_and_cleared_on_stop():
         assert c.portal.call(steer.is_awaiting, rid) is False
 
 
-def test_answering_in_chat_clears_the_wait():
+async def _steered(rid: str) -> list[str]:
+    async with asyncio.timeout(5):
+        while not (directives := await steer.read_steer(rid)):
+            await asyncio.sleep(0.05)
+    return [d["text"] for d in directives]
+
+
+def test_a_message_goes_to_the_run_when_nothing_waits_for_the_answer(monkeypatch):
+    monkeypatch.setattr(steer, "ANSWER_WAIT", 0.2)
     asyncio.run(_boot())
     with TestClient(app) as c:
         c.portal.call(_fresh_redis)
@@ -94,6 +102,7 @@ def test_answering_in_chat_clears_the_wait():
 
         assert c.post(f"/api/v1/runs/{rid}/chat", json={"text": "Allow"}).status_code == 200
         assert c.get(f"/api/v1/runs/{rid}").json()["waitingForOperator"] is None
+        assert c.portal.call(_steered, rid) == ["Allow"]
 
 
 def test_a_finished_run_is_never_reported_as_waiting():
@@ -146,7 +155,7 @@ def test_answering_keeps_a_newer_question_that_was_asked_meanwhile():
         c.portal.call(_ask, rid)
         token = c.portal.call(steer.awaiting_token, rid)
         c.portal.call(_ask_again, rid)
-        c.portal.call(steer.clear_awaiting_if, rid, token)
+        assert c.portal.call(steer.offer_answer, rid, token, "msg-late") is False
         try:
             assert c.get(f"/api/v1/runs/{rid}").json()["waitingForOperator"]["messageId"] == "msg-next"
         finally:

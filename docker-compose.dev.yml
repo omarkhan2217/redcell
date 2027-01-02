@@ -29,7 +29,6 @@ x-python-app: &python-app
     REDCELL_DATABASE_URL: postgresql+asyncpg://redcell:redcell@postgres:5432/redcell
     REDCELL_REDIS_URL: redis://redis:6379/0
     REDCELL_S3_ENDPOINT: http://seaweedfs:8333
-    REDCELL_S3_PRESIGN_ENDPOINT: http://localhost:8333
     REDCELL_S3_ACCESS_KEY: redcelldev
     REDCELL_S3_SECRET_KEY: redcelldevsecret
     REDCELL_CORS_ORIGINS: http://localhost:5183,http://127.0.0.1:5183
@@ -135,7 +134,7 @@ services:
         condition: service_completed_successfully
 
   web:
-    image: oven/bun:1.3.14
+    image: oven/bun:1.5.0
     working_dir: /app
     command: ['sh', '-c', 'bun install --frozen-lockfile && cd apps/web && exec bun run dev --host 0.0.0.0']
     ports: ['127.0.0.1:5183:5183']

@@ -7,7 +7,10 @@ import asyncio
 import json
 
 import pytest
+import redis.asyncio as redis
+from redcell_core import steer
 from redcell_core.bus import Bus, chat_channel, events_channel
+from redcell_core.config import settings
 from redcell_core.db import session_scope
 from redcell_core.engine.execution import SimBackend
 from redcell_core.engine.runner import LiveRunner
@@ -20,6 +23,14 @@ from redcell_core.signing import signed
 
 def _tc(name, args):
     return {"role": "assistant", "content": "", "tool_calls": [{"id": f"c_{name}", "name": name, "arguments": args}]}
+
+
+@pytest.fixture(autouse=True)
+async def _fresh_redis(monkeypatch):
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    monkeypatch.setattr(steer, "_r", client)
+    yield
+    await client.aclose()
 
 
 class FakeLLM:
@@ -78,19 +89,11 @@ async def test_engine_runs_and_persists():
     runner.backend = SimBackend()
 
     async def answer():
-        # once the assistant question is persisted, the runner is subscribed;
-        # publish the operator reply a few times to avoid any subscribe race.
-        for _ in range(200):
-            async with session_scope() as s:
-                from redcell_core.repositories import chat as chat_repo
-                msgs = await chat_repo.list_for_run(s, rid)
-            if any(m.role == "assistant" and m.options for m in msgs):
-                for _ in range(3):
-                    await bus.publish_json(chat_channel(rid), signed(chat_channel(rid), {
-                        "id": "op", "runId": rid, "role": "operator", "text": "Yes", "ts": "t"}))
-                    await asyncio.sleep(0.1)
-                return
+        while (token := await steer.awaiting_token(rid)) is None:
             await asyncio.sleep(0.02)
+        assert await steer.offer_answer(rid, token, "op")
+        await bus.publish_json(chat_channel(rid), signed(chat_channel(rid), {
+            "id": "op", "runId": rid, "role": "operator", "text": "Yes", "ts": "t"}))
 
     ans = asyncio.create_task(answer())
     await asyncio.wait_for(runner.run(), timeout=30)

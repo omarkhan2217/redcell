@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 SECURITY_HEADERS = frozenset({
     "content-security-policy", "content-security-policy-report-only", "strict-transport-security",
     "x-frame-options", "x-content-type-options", "referrer-policy", "permissions-policy", "server",
-    "x-powered-by", "cache-control", "content-type", "location",
+    "x-powered-by", "cache-control", "content-type", "content-length", "location",
 })
 EXPECTED_HEADERS = ("content-security-policy", "x-frame-options", "x-content-type-options",
                     "referrer-policy")

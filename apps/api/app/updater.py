@@ -17,13 +17,14 @@ DATA_ROOT = "/var/lib/redcell"
 STALL_SECONDS = 40 * 60
 GONE_GRACE_SECONDS = 120
 ERROR_TAIL = 1500
-_ID = re.compile(r"^upd-[0-9a-f]{8}$")
+_ID = re.compile(r"^upd-[0-9a-f]{8,16}$")
 
 STEPS: list[tuple[str, str]] = [
     ("files", "Refresh the install files"),
     ("pull", "Download the new images"),
     ("migrate", "Apply database changes"),
     ("restart", "Restart REDCELL"),
+    ("tools", "Refresh the tool images"),
 ]
 LABELS = dict(STEPS)
 
@@ -45,6 +46,15 @@ soft_step() {
     0) mark "$k" ok ;;
     2) mark "$k" fail; exit 1 ;;
     *) mark "$k" skip ;;
+  esac
+}
+tools_step() {
+  mark tools start
+  docker compose run --rm --no-deps -T api python -m app.tool_images > "$d/tools.log" 2> "$d/tools-output.log"
+  case $? in
+    0) mark tools ok ;;
+    3) mark tools skip ;;
+    *) mark tools fail ;;
   esac
 }
 repo() { git -c safe.directory="$PWD" "$@"; }
@@ -109,6 +119,7 @@ if [ -n "$files" ]; then export COMPOSE_FILE="$files"; fi
 step pull docker compose pull
 step migrate docker compose run --rm -T migrate
 step restart restart_all
+tools_step
 mark done ok
 """
 
@@ -241,9 +252,19 @@ def build_steps(marks: list[tuple[str, str, str]]) -> list[dict]:
         elif state == "skip":
             entry["state"] = "skipped"
             entry["finishedAt"] = at
-    without_files = bool(seen) and "files" not in seen
+    hidden = {"files"} if seen and "files" not in seen else set()
+    if "tools" not in seen and any(key == "done" for _, key, _ in marks):
+        hidden.add("tools")
     return [seen.get(k) or {"key": k, "label": label, "state": "pending", "startedAt": None, "finishedAt": None}
-            for k, label in STEPS if not (k == "files" and without_files)]
+            for k, label in STEPS if k not in hidden]
+
+
+def tools_detail(update_id: str) -> str | None:
+    text = read_log_tail(update_id, "tools")
+    if text:
+        return text
+    lines = read_log_tail(update_id, "tools-output").splitlines()
+    return lines[-1] if lines else None
 
 
 def _age(iso: str | None, now: dt.datetime) -> float:
@@ -281,7 +302,10 @@ async def reconcile(s: AsyncSession, current: str, now: dt.datetime | None = Non
     now = now or dt.datetime.now(dt.UTC)
     marks = read_marks(row.id)
     steps = build_steps(marks)
-    failed = next((st for st in steps if st["state"] == "failed"), None)
+    tools = next((st for st in steps if st["key"] == "tools"), None)
+    if tools and tools["state"] in ("done", "failed", "skipped"):
+        tools["detail"] = tools_detail(row.id)
+    failed = next((st for st in steps if st["state"] == "failed" and st["key"] != "tools"), None)
     done = any(key == "done" and state == "ok" for _, key, state in marks)
     on_target = bool(row.to_version) and _same(current, row.to_version)
 
@@ -308,6 +332,11 @@ async def reconcile(s: AsyncSession, current: str, now: dt.datetime | None = Non
             return
     elif idle > GONE_GRACE_SECONDS:
         alive = await updater_running(row.id)
+        gone = alive is False or (alive is None and idle > STALL_SECONDS)
+        if gone and on_target and tools and tools["state"] == "active":
+            tools.update(state="failed", detail="The updater stopped before this step finished.")
+            await repo.finish(s, row, status=repo.SUCCEEDED, steps=steps)
+            return
         if alive is False:
             await repo.finish(s, row, status=repo.FAILED, steps=steps, error=(
                 "The updater container stopped before it finished. Check `docker compose ps` on the server."))

@@ -1,16 +1,25 @@
 import type { ApiClient } from '../client';
+import { mockLowDisk } from './mockDisk';
 import type { ReleaseNote, UpdateRecord, UpdateStep } from '../types';
 
 const delay = (ms = 140) => new Promise<void>((r) => setTimeout(r, ms));
 
-const STEPS: { key: string; label: string; from: number; to: number }[] = [
+const STEPS: { key: string; label: string; from: number; to: number; detail?: string }[] = [
   { key: 'files', label: 'Refresh the install files', from: 0, to: 500 },
   { key: 'pull', label: 'Download the new images', from: 500, to: 3000 },
   { key: 'migrate', label: 'Apply database changes', from: 3000, to: 4500 },
   { key: 'restart', label: 'Restart REDCELL', from: 4500, to: 8000 },
+  {
+    key: 'tools',
+    label: 'Refresh the tool images',
+    from: 8000,
+    to: 11000,
+    detail: 'The Kali image was updated from 1.3.0 to 1.4.0.\nThe mobile image was updated from 1.1.0 to 1.2.0.',
+  },
 ];
 const DOWN_FROM = 5000;
 const DOWN_TO = 8000;
+const DONE_AT = 11000;
 
 const day = (n: number) => new Date(Date.UTC(2026, 11, 20 - n, 12)).toISOString();
 
@@ -60,9 +69,10 @@ const RELEASES: ReleaseNote[] = [
   note('0.0.9', 31, '1.0.0', ['chore: early preview']),
 ];
 
-export function createMockSystem(): ApiClient['system'] {
+export function createMockSystem(): Omit<ApiClient['system'], 'diskUsage' | 'cleanUpDisk'> {
   const latest = RELEASES[0]!;
   let installed = '0.3.2';
+  let toolsRefreshed = false;
   let checkedAt = new Date(Date.now() - 7 * 60_000).toISOString();
   let active: { id: string; started: number; startedAt: string; from: string; to: string } | null = null;
   const history: UpdateRecord[] = [
@@ -73,7 +83,16 @@ export function createMockSystem(): ApiClient['system'] {
       startedBy: 'admin',
       status: 'succeeded',
       error: null,
-      steps: STEPS.map((s) => ({ key: s.key, label: s.label, state: 'done' })),
+      steps: STEPS.map((s) =>
+        s.key === 'tools'
+          ? {
+              key: s.key,
+              label: s.label,
+              state: 'skipped',
+              detail: 'The Kali image is already at 1.3.0.\nThe mobile image is already at 1.1.0.',
+            }
+          : { key: s.key, label: s.label, state: 'done' },
+      ),
       startedAt: day(2),
       finishedAt: day(2),
     },
@@ -89,6 +108,7 @@ export function createMockSystem(): ApiClient['system'] {
         { key: 'pull', label: 'Download the new images', state: 'failed' },
         { key: 'migrate', label: 'Apply database changes', state: 'pending' },
         { key: 'restart', label: 'Restart REDCELL', state: 'pending' },
+        { key: 'tools', label: 'Refresh the tool images', state: 'pending' },
       ],
       startedAt: day(3),
       finishedAt: day(3),
@@ -102,6 +122,7 @@ export function createMockSystem(): ApiClient['system'] {
       key: s.key,
       label: s.label,
       state: elapsed >= s.to ? 'done' : elapsed >= s.from ? 'active' : 'pending',
+      detail: elapsed >= s.to ? (s.detail ?? null) : null,
     }));
 
   const settle = () => {
@@ -109,6 +130,8 @@ export function createMockSystem(): ApiClient['system'] {
     const elapsed = Date.now() - active.started;
     if (elapsed < DOWN_TO) return;
     installed = active.to;
+    if (elapsed < DONE_AT) return;
+    toolsRefreshed = true;
     history.unshift({
       id: active.id,
       fromVersion: active.from,
@@ -155,7 +178,7 @@ export function createMockSystem(): ApiClient['system'] {
     async update() {
       await delay(300);
       settle();
-      if (active) throw Object.assign(new Error('409 Conflict'), { status: 409, detail: 'an update is already in progress' });
+      if (active) throw Object.assign(new Error('409 Conflict'), { status: 409, detail: 'An update is already in progress.' });
       const id = `upd-${Math.random().toString(16).slice(2, 10).padEnd(8, '0')}`;
       active = { id, started: Date.now(), startedAt: new Date().toISOString(), from: installed, to: latest.version };
       return { started: true, id, detail: 'Update started (mock).' };
@@ -206,7 +229,9 @@ export function createMockSystem(): ApiClient['system'] {
         target: latest.tag,
         checks: [
           { key: 'runs', level: 'warn', title: '1 run in progress', detail: 'The worker restarts during the update, so running work stops. Finish or stop it first.' },
-          { key: 'disk', level: 'ok', title: '38.2 GB free', detail: 'Enough room to download the new images.' },
+          mockLowDisk()
+            ? { key: 'disk', level: 'warn', title: 'Low disk space: 3.4 GB free', detail: 'The new images need a few GB. Free up space if you can (under 5 GB is tight).' }
+            : { key: 'disk', level: 'ok', title: '38.2 GB free', detail: 'Enough room to download the new images.' },
           { key: 'migration', level: 'warn', title: 'Includes 1 database migration', detail: 'The database is upgraded during the update. Take a backup first, since going back to the old version afterwards is not automatic.' },
         ],
       };
@@ -243,10 +268,10 @@ export function createMockSystem(): ApiClient['system'] {
       await delay();
       return {
         image: 'ghcr.io/martian56/redcell-kali:latest',
-        inUse: '1.3.0',
+        inUse: toolsRefreshed ? '1.4.0' : '1.3.0',
         expected: installed === latest.version ? '1.4.0' : '1.3.0',
         latestReleaseExpects: latest.kaliVersion ?? null,
-        differs: installed === latest.version,
+        differs: installed === latest.version && !toolsRefreshed,
         pullCommand: 'docker pull ghcr.io/martian56/redcell-kali:latest',
         detail: '',
       };
@@ -255,10 +280,10 @@ export function createMockSystem(): ApiClient['system'] {
       await delay();
       return {
         image: 'ghcr.io/martian56/redcell-mobile:latest',
-        inUse: '1.1.0',
+        inUse: toolsRefreshed ? '1.2.0' : '1.1.0',
         expected: installed === latest.version ? '1.2.0' : '1.1.0',
         latestReleaseExpects: latest.mobileVersion ?? null,
-        differs: installed === latest.version,
+        differs: installed === latest.version && !toolsRefreshed,
         pullCommand: 'docker pull ghcr.io/martian56/redcell-mobile:latest',
         detail: '',
       };

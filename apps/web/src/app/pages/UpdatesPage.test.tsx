@@ -95,6 +95,23 @@ describe('UpdatesPage', () => {
     expect(await screen.findByText(/merge repeated findings/)).toBeInTheDocument();
   });
 
+  it('links a low disk space warning to the disk usage tab', async () => {
+    localStorage.setItem('rc-mock-low-disk', '1');
+    try {
+      renderPage();
+      expect(await screen.findByText('Low disk space: 3.4 GB free')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'See disk usage' })).toHaveAttribute('href', '/settings?tab=disk');
+    } finally {
+      localStorage.removeItem('rc-mock-low-disk');
+    }
+  });
+
+  it('has no disk usage link while there is enough space', async () => {
+    renderPage();
+    expect(await screen.findByText('38.2 GB free')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'See disk usage' })).toBeNull();
+  });
+
   it('lists the pre-update checks and asks before starting', async () => {
     const update = vi.spyOn(h.client.system, 'update');
     renderPage();
@@ -182,6 +199,42 @@ describe('UpdatesPage', () => {
     expect(within(step).getByText('Skipped')).toBeInTheDocument();
     expect(screen.getAllByText('Skipped')).toHaveLength(1);
     expect(screen.getByText(/used the files already on the server/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['skipped', 'Skipped', 'The Kali image stays at 1.3.0. Downloading 1.3.5 needs about 15 GB of free disk space.'],
+    ['failed', 'Failed', 'The Kali image could not be downloaded and stays at 1.3.0: TLS handshake timeout'],
+  ] as const)('shows a %s tool image step with its reason on a finished update', async (state, badge, detail) => {
+    vi.spyOn(h.client.system, 'updateStatus').mockResolvedValue({
+      current: '0.3.3',
+      update: running({
+        status: 'succeeded',
+        finishedAt: new Date().toISOString(),
+        steps: [
+          ...running().steps.map((s) => ({ ...s, state: 'done' as const })),
+          { key: 'tools', label: 'Refresh the tool images', state, detail },
+        ],
+      }),
+    });
+    renderPage();
+    expect(await screen.findByRole('heading', { name: 'Updated to v0.3.3' })).toBeInTheDocument();
+    const step = screen.getByText('Refresh the tool images').closest('.updstep') as HTMLElement;
+    expect(within(step).getByText(badge)).toBeInTheDocument();
+    expect(screen.getByText(detail)).toBeInTheDocument();
+  });
+
+  it('says REDCELL is already running while the tool images download', async () => {
+    vi.spyOn(h.client.system, 'updateStatus').mockResolvedValue({
+      current: '0.3.3',
+      update: running({
+        steps: [
+          ...running().steps.map((s) => ({ ...s, state: 'done' as const })),
+          { key: 'tools', label: 'Refresh the tool images', state: 'active' },
+        ],
+      }),
+    });
+    renderPage();
+    expect(await screen.findByText(/REDCELL itself is updated and running/)).toBeInTheDocument();
   });
 
   it('does not announce an earlier finished update as the result of a new one', async () => {

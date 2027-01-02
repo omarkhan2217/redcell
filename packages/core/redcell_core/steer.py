@@ -3,7 +3,7 @@
 - steer queue: operator directives the orchestrator reads at each plan step. They leave the
   queue once that step is saved. Executor reports are held the same way.
 - awaiting flag: set while blocked on an ask_operator question, so the next
-  operator message is routed as the answer, not a new directive."""
+  operator message is offered as the answer. It is a new directive unless the run takes it."""
 
 from __future__ import annotations
 
@@ -183,13 +183,81 @@ async def awaiting_token(run_id: str) -> str | None:
         return None
 
 
-async def clear_awaiting_if(run_id: str, token: str | None) -> None:
+ANSWER_TTL = 86400
+ANSWER_WAIT = 10
+ANSWER_POLL = 0.1
+_OFFER_ANSWER = """
+if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('del', KEYS[1])
+redis.call('set', KEYS[2], 'offered', 'ex', ARGV[2])
+return 1
+"""
+_SETTLE_ANSWER = """
+if redis.call('get', KEYS[1]) == 'offered' then
+  redis.call('set', KEYS[1], ARGV[1], 'ex', ARGV[2])
+end
+return redis.call('get', KEYS[1])
+"""
+
+
+def _answer_key(run_id: str, message_id: str) -> str:
+    return f"answer:{run_id}:{message_id}"
+
+
+async def offer_answer(run_id: str, token: str | None, message_id: str) -> bool:
+    """Close the open question this token names and offer it this message as the answer. True for the one
+    message that is offered. Call it before the message is published, then ask `answer_taken`."""
     if token is None:
-        return
+        return False
     try:
-        await _r.eval(_CLEAR_IF_SAME, 1, _awaiting_key(run_id), token)
+        return bool(await _r.eval(_OFFER_ANSWER, 2, _awaiting_key(run_id), _answer_key(run_id, message_id),
+                                  token, ANSWER_TTL))
     except Exception:
-        pass
+        return False
+
+
+_RETRACT_OFFER = """
+if redis.call('get', KEYS[2]) ~= 'offered' then return 0 end
+redis.call('del', KEYS[2])
+redis.call('set', KEYS[1], ARGV[1], 'ex', ARGV[2], 'nx')
+return 1
+"""
+
+
+async def retract_offer(run_id: str, token: str | None, message_id: str) -> bool:
+    """Undo an offer whose message was never saved: the question is open again unless a newer one is."""
+    if token is None:
+        return False
+    try:
+        return bool(await _r.eval(_RETRACT_OFFER, 2, _awaiting_key(run_id), _answer_key(run_id, message_id),
+                                  token, 900))
+    except Exception:
+        return False
+
+
+async def _settle_answer(run_id: str, message_id: str, state: str) -> str | None:
+    return await until_redis_answers(
+        lambda: _r.eval(_SETTLE_ANSWER, 1, _answer_key(run_id, message_id), state, ANSWER_TTL))
+
+
+async def take_answer(run_id: str, message_id: str) -> str | None:
+    """Accept a message as the answer to the question being asked. "taken" when it is, "withdrawn" when it came too
+    late and goes to the run as a directive, None when it was never offered as an answer."""
+    return await _settle_answer(run_id, message_id, "taken")
+
+
+async def answer_taken(run_id: str, message_id: str) -> bool:
+    """Whether the run took this message as an answer. Waits a little for an offered one, then withdraws it, so it
+    is either an answer or a directive and never both."""
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + ANSWER_WAIT
+    key = _answer_key(run_id, message_id)
+    while (state := await until_redis_answers(lambda: _r.get(key))) == "offered":
+        if clock() >= deadline:
+            state = await _settle_answer(run_id, message_id, "withdrawn")
+            break
+        await asyncio.sleep(ANSWER_POLL)
+    return state == "taken"
 
 
 def _parse_awaiting(raw: str | None) -> dict | None:
@@ -529,6 +597,120 @@ async def compacting(run_id: str) -> bool:
         return False
 
 
+ANSWER_LOCK_TTL = 60
+ANSWER_LOCK_RENEW = 20
+ANSWER_LOCK_MARGIN = 10
+_HOLD_UNLESS_TAKEN = """
+local holder = redis.call('get', KEYS[1])
+if holder and holder ~= ARGV[1] then return 0 end
+redis.call('set', KEYS[1], ARGV[1], 'ex', ARGV[2])
+return 1
+"""
+
+
+def _answering_key(run_id: str) -> str:
+    return f"answering:{run_id}"
+
+
+async def begin_answering(run_id: str) -> str | None:
+    """Take the chat of a run that is not live, so its messages are answered one at a time. None while
+    another message is being answered, or while Redis cannot record who answers."""
+    token = secrets.token_hex(8)
+    try:
+        return token if await _r.set(_answering_key(run_id), token, nx=True, ex=ANSWER_LOCK_TTL) else None
+    except Exception:
+        return None
+
+
+async def wait_to_answer(run_id: str) -> str | None:
+    """Like `begin_answering`, but waits while Redis is down."""
+    token = secrets.token_hex(8)
+    taken = await until_redis_answers(
+        lambda: _r.set(_answering_key(run_id), token, nx=True, ex=ANSWER_LOCK_TTL))
+    return token if taken else None
+
+
+async def end_answering(run_id: str, token: str) -> None:
+    try:
+        await _r.eval(_CLEAR_IF_SAME, 1, _answering_key(run_id), token)
+    except Exception:
+        pass
+
+
+async def answering(run_id: str) -> bool:
+    try:
+        return bool(await _r.exists(_answering_key(run_id)))
+    except Exception:
+        return False
+
+
+class AnsweringLost(Exception):
+    """The chat could not be kept, so the answer that held it was stopped."""
+
+
+@contextlib.asynccontextmanager
+async def keeping_answering(run_id: str, token: str) -> AsyncIterator[None]:
+    """Hold the chat taken with `begin_answering` while the block runs, then let it go. The block is cancelled and
+    AnsweringLost raised when someone else has the chat, or before they could because Redis did not renew it.
+    A chat nobody holds, because Redis forgot it, is taken again."""
+    try:
+        async with _keeping(_answering_key(run_id), token, AnsweringLost(run_id), ttl=ANSWER_LOCK_TTL,
+                            every=ANSWER_LOCK_RENEW, margin=ANSWER_LOCK_MARGIN, renewal=_HOLD_UNLESS_TAKEN):
+            yield
+    finally:
+        await end_answering(run_id, token)
+
+
+REPLY_STOP_TTL = 900
+REPLY_STOP_POLL = 0.5
+
+
+class ReplyStopped(Exception):
+    """The operator stopped the reply that was being produced."""
+
+
+def _reply_stop_key(run_id: str) -> str:
+    return f"reply-stop:{run_id}"
+
+
+async def stop_reply(run_id: str, message_id: str) -> bool:
+    """Ask for the reply to this message to be stopped; False when Redis did not keep it. Naming the message
+    keeps a late request from stopping the reply to the next one."""
+    try:
+        await _r.set(_reply_stop_key(run_id), message_id, ex=REPLY_STOP_TTL)
+        return True
+    except Exception:
+        return False
+
+
+async def reply_stopped(run_id: str, message_ids: set[str]) -> bool:
+    if not message_ids:
+        return False
+    try:
+        return await _r.get(_reply_stop_key(run_id)) in message_ids
+    except Exception:
+        return False
+
+
+async def unless_stopped[T](run_id: str, message_ids: set[str], work: Callable[[], Awaitable[T]]) -> T:
+    """Do a part of the reply to these messages. It is cancelled and ReplyStopped raised once the operator stops
+    the reply, also when that happened just before or just after the work."""
+    if await reply_stopped(run_id, message_ids):
+        raise ReplyStopped(run_id)
+    task = asyncio.ensure_future(work())
+    try:
+        while not (await asyncio.wait({task}, timeout=REPLY_STOP_POLL))[0]:
+            if await reply_stopped(run_id, message_ids):
+                raise ReplyStopped(run_id)
+        if await reply_stopped(run_id, message_ids):
+            raise ReplyStopped(run_id)
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 PLANNING_LOCK_TTL = 60
 PLANNING_LOCK_RENEW = 20
 PLANNING_LOCK_MARGIN = 10
@@ -584,22 +766,23 @@ async def acquire_planning(run_id: str) -> str | None:
 
 
 @contextlib.asynccontextmanager
-async def keeping_planning(run_id: str, token: str) -> AsyncIterator[None]:
-    """Renew the planning lock while the block runs. The block is cancelled and PlanningLockLost raised when
-    someone else has the lock, or before it can expire because Redis did not renew it."""
+async def _keeping(key: str, token: str, lost: Exception, *, ttl: float, every: float, margin: float,
+                   renewal: str) -> AsyncIterator[None]:
+    """Renew a lock while the block runs. The block is cancelled and `lost` raised when someone else has the lock,
+    or before it can expire because Redis did not renew it."""
     clock = asyncio.get_running_loop().time
-    lease_time = PLANNING_LOCK_TTL - PLANNING_LOCK_MARGIN
+    lease_time = ttl - margin
 
     async def renew(lease: asyncio.Timeout) -> None:
-        delay = PLANNING_LOCK_RENEW
+        delay = every
         while True:
             await asyncio.sleep(delay)
             asked = clock()
             try:
                 async with asyncio.timeout(REDIS_ANSWER):
-                    kept = await _r.eval(_EXPIRE_IF_SAME, 1, _planning_lock_key(run_id), token, PLANNING_LOCK_TTL)
+                    kept = await _r.eval(renewal, 1, key, token, ttl)
             except Exception as exc:
-                get_logger("steer").warning("could not renew the planning lock of run %s: %s", run_id, exc)
+                get_logger("steer").warning("could not renew %s: %s", key, exc)
                 delay = REDIS_RETRY
                 continue
             if lease.expired():
@@ -608,7 +791,7 @@ async def keeping_planning(run_id: str, token: str) -> AsyncIterator[None]:
                 lease.reschedule(clock())
                 return
             lease.reschedule(asked + lease_time)
-            delay = PLANNING_LOCK_RENEW
+            delay = every
 
     lease = asyncio.timeout(lease_time)
     try:
@@ -621,8 +804,17 @@ async def keeping_planning(run_id: str, token: str) -> AsyncIterator[None]:
                 await asyncio.gather(task, return_exceptions=True)
     except TimeoutError as exc:
         if lease.expired():
-            raise PlanningLockLost(run_id) from exc
+            raise lost from exc
         raise
+
+
+@contextlib.asynccontextmanager
+async def keeping_planning(run_id: str, token: str) -> AsyncIterator[None]:
+    """Renew the planning lock while the block runs. The block is cancelled and PlanningLockLost raised when
+    someone else has the lock, or before it can expire because Redis did not renew it."""
+    async with _keeping(_planning_lock_key(run_id), token, PlanningLockLost(run_id), ttl=PLANNING_LOCK_TTL,
+                        every=PLANNING_LOCK_RENEW, margin=PLANNING_LOCK_MARGIN, renewal=_EXPIRE_IF_SAME):
+        yield
 
 
 async def release_planning(run_id: str, token: str) -> None:
@@ -631,6 +823,13 @@ async def release_planning(run_id: str, token: str) -> None:
             await _r.eval(_RELEASE_PLANNING, 2, _planning_lock_key(run_id), _PENDING_PLANNING_KEY, token, run_id)
     except Exception as exc:
         get_logger("steer").warning("could not release the planning lock of run %s: %s", run_id, exc)
+
+
+async def planning_running(run_id: str) -> bool:
+    try:
+        return bool(await _r.exists(_planning_lock_key(run_id)))
+    except Exception:
+        return False
 
 
 async def pending_planning() -> list[str]:

@@ -227,8 +227,10 @@ def http_requests(command: str) -> list[dict[str, Any]]:
 
 
 def _traffic_row(method: str, url: str, status: int, request_body: str | None, response_body: str | None,
-                 content_type: str | None) -> dict[str, Any]:
-    return {"method": method, "url": url, "status": status, "length": str(len(response_body or "")),
+                 content_type: str | None, length: str | None = None) -> dict[str, Any]:
+    if length is None:
+        length = str(len(response_body or ""))
+    return {"method": method, "url": url, "status": status, "length": length,
             "request_body": request_body, "response_body": response_body, "content_type": content_type,
             "response_status": status}
 
@@ -386,7 +388,7 @@ class RecordingMixin:
         found = matching(entries, title, loc, default)[:MAX_BOUND_REQUESTS]
         if not found:
             return
-        await proxy_repo.bind_to_finding(s, [r.id for r in found], finding.id)
+        await proxy_repo.bind_to_finding(s, self.session_id, [r.id for r in found], finding.id)
         if fresh:
             evidence_req = found[0].request_body or found[0].url
             evidence_resp = found[0].response_body
@@ -416,16 +418,20 @@ class RecordingMixin:
             top = [r for r in requests if not r["nested"]]
             owner = top[0] if len(top) == 1 else None
             for r in requests:
-                resp_body = output[:4000] if r is owner and output else None
-                rows.append(_traffic_row(r["method"], r["url"], 0, r["body"], resp_body, None))
+                full_body = output if r is owner and output else None
+                rows.append(_traffic_row(r["method"], r["url"], 0, r["body"], full_body and full_body[:4000], None,
+                                         str(len(full_body or ""))))
         elif tool_name == "browser_open":
             status_code = 0
             content_type = None
+            length = ""
             resp_body = str(result.get("title", ""))[:2000] if isinstance(result, dict) else None
             if isinstance(result, dict):
                 status_code = result.get("status") if isinstance(result.get("status"), int) else 0
-                content_type = (result.get("headers") or {}).get("content-type")
-            rows.append(_traffic_row("GET", args.get("url", ""), status_code, None, resp_body, content_type))
+                headers = result.get("headers") or {}
+                content_type = headers.get("content-type")
+                length = str(headers.get("content-length") or "")
+            rows.append(_traffic_row("GET", args.get("url", ""), status_code, None, resp_body, content_type, length))
         elif tool_name in ("nmap_scan", "nuclei_scan", "web_discover"):
             resp_body = json.dumps(result)[:4000] if isinstance(result, dict) else None
             rows.append(_traffic_row(tool_name.upper(), args.get("target") or args.get("url") or "", 0, None,

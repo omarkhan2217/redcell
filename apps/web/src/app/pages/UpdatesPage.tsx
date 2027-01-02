@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import type { ImageInfo, ReleaseNote, UpdateCheck, UpdateChecks, UpdateRecord } from '@redcell/api-client';
 import {
   useCheckReleases,
@@ -117,11 +118,13 @@ function Progress({ rec, lost }: { rec: UpdateRecord; lost: boolean }) {
   const unconfirmed = rec.status === 'unconfirmed';
   const noMarks = rec.steps.every((s) => s.state === 'pending');
   const filesSkipped = rec.steps.some((s) => s.key === 'files' && s.state === 'skipped');
-  const rows: { key: string; label: string; state: 'idle' | 'active' | 'done' | 'err' | 'skipped' }[] = [
+  const toolsActive = rec.steps.some((s) => s.key === 'tools' && s.state === 'active');
+  const rows: { key: string; label: string; detail?: string | null; state: 'idle' | 'active' | 'done' | 'err' | 'skipped' }[] = [
     { key: 'start', label: 'Start the updater', state: 'done' },
     ...rec.steps.map((s) => ({
       key: s.key,
       label: s.label,
+      detail: s.detail,
       state:
         s.state === 'done'
           ? ('done' as const)
@@ -136,7 +139,14 @@ function Progress({ rec, lost }: { rec: UpdateRecord; lost: boolean }) {
                   : ('idle' as const),
     })),
   ];
-  if (running && lost) rows.push({ key: 'reconnect', label: 'Wait for REDCELL to come back', state: 'active' });
+  if (running && lost) {
+    const tools = rows.findIndex((r) => r.key === 'tools');
+    rows.splice(tools < 0 ? rows.length : tools, 0, {
+      key: 'reconnect',
+      label: 'Wait for REDCELL to come back',
+      state: 'active',
+    });
+  }
   if (rec.status === 'succeeded' || unconfirmed)
     rows.push({ key: 'end', label: `Running ${vtag(rec.toVersion)}`, state: 'done' });
 
@@ -144,21 +154,25 @@ function Progress({ rec, lost }: { rec: UpdateRecord; lost: boolean }) {
     <div className="upd-progress" aria-live="polite">
       <div className="updsteps">
         {rows.map((r) => (
-          <div key={r.key} className={`updstep ${r.state}`}>
-            <span className="updstep-dot">
-              {r.state === 'done' ? (
-                <Icon name="check" size={12} />
-              ) : r.state === 'err' ? (
-                '!'
-              ) : r.state === 'active' ? (
-                <span className="updspin" />
-              ) : (
-                ''
-              )}
-            </span>
-            <span className="updstep-label">{r.label}</span>
-            {r.state === 'skipped' ? <span className="badge off">Skipped</span> : null}
-          </div>
+          <Fragment key={r.key}>
+            <div className={`updstep ${r.state}`}>
+              <span className="updstep-dot">
+                {r.state === 'done' ? (
+                  <Icon name="check" size={12} />
+                ) : r.state === 'err' ? (
+                  '!'
+                ) : r.state === 'active' ? (
+                  <span className="updspin" />
+                ) : (
+                  ''
+                )}
+              </span>
+              <span className="updstep-label">{r.label}</span>
+              {r.state === 'skipped' ? <span className="badge off">Skipped</span> : null}
+              {r.state === 'err' ? <span className="badge bad">Failed</span> : null}
+            </div>
+            {r.detail ? <p className="fd updstep-detail">{r.detail}</p> : null}
+          </Fragment>
         ))}
       </div>
       {filesSkipped ? (
@@ -168,6 +182,11 @@ function Progress({ rec, lost }: { rec: UpdateRecord; lost: boolean }) {
       ) : null}
       {running && noMarks && !lost ? (
         <p className="fd upd-note">Waiting for the updater to report its first step.</p>
+      ) : null}
+      {running && toolsActive && !lost ? (
+        <p className="fd upd-note">
+          REDCELL itself is updated and running. The tool images are large, so this step can take a while.
+        </p>
       ) : null}
       {running && lost ? (
         <p className="fd upd-note">REDCELL is restarting. This page reconnects on its own.</p>
@@ -259,6 +278,11 @@ function UpdateCard({
                   <div>
                     <div className="ft">{c.title}</div>
                     <div className="fd">{c.detail}</div>
+                    {c.key === 'disk' && c.level === 'warn' ? (
+                      <Link className="upd-disk-link" to="/settings?tab=disk">
+                        See disk usage
+                      </Link>
+                    ) : null}
                   </div>
                   <CheckBadge level={c.level} />
                 </div>

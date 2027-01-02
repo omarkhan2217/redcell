@@ -4,6 +4,8 @@ import type {
   Finding,
   Host,
   ID,
+  IntelEntity,
+  IntelRelation,
   Listener,
   LootItem,
   Proxy,
@@ -17,6 +19,7 @@ import type {
 } from '../types';
 
 export type MockProxyEntry = ProxyEntry & { sessionId: ID };
+export type MockIntelEntity = IntelEntity & { sessionId: ID };
 
 export interface Fixtures {
   sessions: Session[];
@@ -28,6 +31,7 @@ export interface Fixtures {
   hosts: Host[];
   coverage: { hostId: string; tool: string; hits: number; lastTested: string }[];
   loot: LootItem[];
+  intel: { entities: MockIntelEntity[]; relations: IntelRelation[] };
   chat: ChatMessage[];
   servers: Server[];
   proxies: Proxy[];
@@ -236,6 +240,22 @@ export function makeFixtures(): Fixtures {
     { id: 'l4', sessionId: s1, kind: 'file', label: 'users_dump.csv', value: '1284 rows', source: 'web-01', ts: minutesAgo(3) },
   ];
 
+  const intel: Fixtures['intel'] = {
+    entities: [
+      { id: 'e-person', sessionId: s1, type: 'person', value: 'Jane Roe', label: 'CTO', source: 'linkedin', meta: {}, createdAt: minutesAgo(52) },
+      { id: 'e-email', sessionId: s1, type: 'email', value: 'jane.roe@acme-corp.io', label: '', source: 'hunter.io', meta: {}, createdAt: minutesAgo(49) },
+      { id: 'e-user', sessionId: s1, type: 'username', value: 'jroe', label: '', source: 'github', meta: {}, createdAt: minutesAgo(47) },
+      { id: 'e-breach', sessionId: s1, type: 'breach', value: 'Collection#1 (2019)', label: '', source: 'hibp', meta: {}, createdAt: minutesAgo(44) },
+      { id: 'e-org', sessionId: s1, type: 'org', value: 'ACME Corp', label: '', source: 'whois', meta: {}, createdAt: minutesAgo(58) },
+    ],
+    relations: [
+      { fromId: 'e-email', toId: 'e-person', label: 'owned by' },
+      { fromId: 'e-user', toId: 'e-person', label: 'owned by' },
+      { fromId: 'e-person', toId: 'e-org', label: 'member of' },
+      { fromId: 'e-email', toId: 'e-breach', label: 'exposed in' },
+    ],
+  };
+
   const lameValues = {
     name: 'Lame (Hack The Box)',
     client: 'Hack The Box',
@@ -409,7 +429,7 @@ export function makeFixtures(): Fixtures {
       createdAt: minutesAgo(900),
     },
   ];
-  return { sessions, runs, findings, shells, listeners, proxy, hosts, coverage, loot, chat, servers, proxies, vpnProfiles, reports: [], files };
+  return { sessions, runs, findings, shells, listeners, proxy, hosts, coverage, loot, intel, chat, servers, proxies, vpnProfiles, reports: [], files };
 }
 
 /** Terminal output lines for the mock shell stream, by shell kind. */

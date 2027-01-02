@@ -21,6 +21,7 @@ SECRET_PATTERNS: list[tuple[str, str]] = [
 ]
 
 _EXCLUDE_DIRS = ("node_modules", ".git", "dist", "build", "vendor", ".venv", "__pycache__")
+MISSING_PATH_EXIT_CODE = 66
 
 _HIT_RE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<text>.*)$")
 _COMPILED = [(label, re.compile(pat, re.IGNORECASE)) for label, pat in SECRET_PATTERNS]
@@ -30,7 +31,10 @@ def build_grep_command(path: str = "/src", max_hits: int = 200) -> str:
     alternation = "|".join(f"({pat})" for _, pat in SECRET_PATTERNS)
     excludes = " ".join(f"--exclude-dir={shlex.quote(d)}" for d in _EXCLUDE_DIRS)
     safe_path = shlex.quote(path or "/src")
-    return f"grep -rEniI {excludes} -e {shlex.quote(alternation)} {safe_path} 2>/dev/null | head -{int(max_hits)}"
+    return (
+        f"test -e {safe_path} || exit {MISSING_PATH_EXIT_CODE}; "
+        f"grep -rHEniI {excludes} -e {shlex.quote(alternation)} -- {safe_path} 2>/dev/null | head -{int(max_hits)}"
+    )
 
 
 def classify(text: str) -> str:

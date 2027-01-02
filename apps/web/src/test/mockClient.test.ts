@@ -217,6 +217,35 @@ describe('knowledge list and count', () => {
   });
 });
 
+describe('playbooks', () => {
+  const BUILTIN = 'Passive OSINT and subdomain enumeration';
+  const doc = (name: string, description = 'Mine.', body = 'My own notes.') =>
+    `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`;
+
+  it.each([
+    ['text without a frontmatter block', 'My own notes.', '422 playbook must start with a frontmatter block'],
+    ['another name in the frontmatter', doc('Other notes'), '422 name in the frontmatter does not match'],
+    ['a missing description', doc('Lab notes', ''), '422 frontmatter is missing a description'],
+    ['an empty body', doc('Lab notes', 'Mine.', ''), '422 playbook body after the frontmatter is empty'],
+  ])('refuses %s', async (_case, body, message) => {
+    await expect(client.skills.save('Lab notes', body)).rejects.toThrow(message);
+    await expect(client.skills.get('Lab notes')).rejects.toThrow('404');
+  });
+
+  it('puts the text of a built-in playbook back when its override is removed', async () => {
+    const before = await client.skills.get(BUILTIN);
+    const body = doc(BUILTIN);
+    expect(await client.skills.save(BUILTIN, body)).toMatchObject({ overridesBuiltin: true, customized: true, body });
+    await client.skills.remove(BUILTIN);
+    expect(await client.skills.get(BUILTIN)).toEqual(before);
+  });
+
+  it('leaves a built-in playbook as it was after switching it off and on', async () => {
+    expect(await client.skills.setEnabled(BUILTIN, false)).toMatchObject({ enabled: false });
+    expect(await client.skills.setEnabled(BUILTIN, true)).toMatchObject({ enabled: true, customized: false });
+  });
+});
+
 describe('plugins', () => {
   it.each([
     ['acme/lab', 'acme/lab'],
@@ -304,10 +333,19 @@ describe('plugins', () => {
 });
 
 describe('runs', () => {
+  it('allows one live run per session and makes the new run the active one', async () => {
+    const first = await client.runs.create('ses-initech', { name: 'first' });
+    await expect(client.runs.create('ses-initech', { name: 'second' })).rejects.toMatchObject({
+      status: 409,
+      detail: 'this session already has a run in progress; stop it or wait for it to finish',
+    });
+    await client.runs.stop(first.id);
+    const second = await client.runs.create('ses-initech', { name: 'second' });
+    expect((await client.sessions.get('ses-initech')).activeRunId).toBe(second.id);
+  });
+
   it('moves a run through pause, resume, and stop', async () => {
-    const [session] = await client.sessions.list();
-    expect(session).toBeTruthy();
-    const run = await client.runs.create(session!.id, { name: 'r', model: 'kimi-k3' });
+    const run = await client.runs.create('ses-initech', { name: 'r', model: 'kimi-k3' });
     expect(run.status).toBe('running');
     expect((await client.runs.pause(run.id)).status).toBe('paused');
     expect((await client.runs.resume(run.id)).status).toBe('running');
@@ -322,8 +360,11 @@ describe('runs', () => {
       targets: ['https://acme.test'],
       brief: 'Retest the fixes',
     });
-    const name = async (input: { name?: string; instruction?: string }) =>
-      (await client.runs.create(session.id, { model: 'kimi-k3', ...input })).name;
+    const name = async (input: { name?: string; instruction?: string }) => {
+      const run = await client.runs.create(session.id, { model: 'kimi-k3', ...input });
+      await client.runs.stop(run.id);
+      return run.name;
+    };
     expect(await name({})).toBe('Retest the fixes');
     expect(await name({})).toMatch(/^Run 2, /);
     expect(await name({ instruction: '...' })).toMatch(/^Run 3, /);
@@ -346,8 +387,10 @@ describe('runs', () => {
   });
 
   it('limits recent runs', async () => {
-    const [session] = await client.sessions.list();
-    for (let i = 0; i < 10; i++) await client.runs.create(session!.id, { name: `r${i}`, model: 'kimi-k3' });
+    for (let i = 0; i < 10; i++) {
+      const run = await client.runs.create('ses-initech', { name: `r${i}`, model: 'kimi-k3' });
+      await client.runs.stop(run.id);
+    }
     expect(await client.runs.recent(8)).toHaveLength(8);
     expect(await client.runs.recent(2)).toHaveLength(2);
   });
@@ -384,6 +427,38 @@ describe('findings', () => {
     const after = await client.findings.list(sessionId);
     expect(after.find((f) => f.id === dup!.id)!.status).toBe('dismissed');
     expect(after.find((f) => f.id === primary!.id)!.status).not.toBe('dismissed');
+  });
+});
+
+describe('intel', () => {
+  it('keeps the sample intel on the demo session with the same times on every request', async () => {
+    const first = await client.intel.get('ses-acme');
+    expect(first.entities.map((entity) => entity.value)).toContain('Jane Roe');
+    expect(first.relations.length).toBeGreaterThan(0);
+    expect(first.entities.every((entity) => !('sessionId' in entity))).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      const second = client.intel.get('ses-acme');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await second).toEqual(first);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the demo intel unchanged when a returned result is edited', async () => {
+    const first = await client.intel.get('ses-acme');
+    const original = structuredClone(first);
+    first.entities[0]!.value = 'edited';
+    first.relations[0]!.label = 'edited';
+    expect(await client.intel.get('ses-acme')).toEqual(original);
+  });
+
+  it('returns no intel for a new session or another seeded one', async () => {
+    const created = await client.sessions.create({ name: 'Fresh', client: 'Example', scope: ['example.com'], targets: ['https://example.com'] });
+    expect(await client.intel.get(created.id)).toEqual({ entities: [], relations: [] });
+    expect(await client.intel.get('ses-globex')).toEqual({ entities: [], relations: [] });
   });
 });
 
@@ -530,6 +605,20 @@ describe('session servers', () => {
   });
 });
 
+describe('running sessions of a server', () => {
+  it('counts the sessions that use the server and have a live run', async () => {
+    const count = async (id: string) => {
+      const listed = (await client.servers.list()).find((server) => server.id === id);
+      const { runningSessions } = await client.servers.get(id);
+      expect(listed?.runningSessions).toBe(runningSessions);
+      return runningSessions;
+    };
+    expect([await count('srv-1'), await count('srv-2'), await count('srv-3')]).toEqual([1, 2, 0]);
+    await client.runs.stop('run-acme-1');
+    expect([await count('srv-1'), await count('srv-2')]).toEqual([0, 1]);
+  });
+});
+
 describe('servers and proxies in use', () => {
   const base = { name: 'S', client: 'C', scope: [], targets: ['10.10.10.3'] };
 
@@ -631,7 +720,7 @@ describe('planning sessions', () => {
     await client.chat.send(other.activeRunId!, 'yes');
     expect((await client.sessions.get(other.id)).status).toBe('planning');
     await client.chat.send(other.activeRunId!, 'start it');
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 2200));
     await client.chat.send(other.activeRunId!, 'yes');
     expect((await client.sessions.get(other.id)).status).toBe('active');
   });
@@ -656,6 +745,146 @@ describe('planning retry', () => {
     expect(replies.length).toBeGreaterThan(0);
     await client.sessions.start('ses-lame');
     await expect(client.runs.retryPlanning('run-lame-plan')).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe('messages sent while the chat is busy', () => {
+  it('does not start a second reply when asked to try again during one', async () => {
+    const session = await client.sessions.createDraft({ text: 'hello' });
+    await client.runs.retryPlanning(session.activeRunId!);
+    await new Promise((r) => setTimeout(r, 2200));
+    expect((await client.chat.history(session.activeRunId!)).filter((m) => m.role === 'assistant')).toHaveLength(1);
+  });
+
+  it('queues them and answers one after another', async () => {
+    const session = await client.sessions.createDraft({ text: 'hello' });
+    const runId = session.activeRunId!;
+    const two = await client.chat.send(runId, 'two');
+    const three = await client.chat.send(runId, 'three');
+    const four = await client.chat.send(runId, 'four');
+    expect([two.queued, three.queued, four.queued]).toEqual([true, true, true]);
+    expect((await client.chat.queue(runId)).map((m) => m.text)).toEqual(['two', 'three', 'four']);
+    await client.chat.unqueue(runId, three.id);
+    await expect(client.chat.unqueue(runId, three.id)).rejects.toMatchObject({ status: 409 });
+    await new Promise((r) => setTimeout(r, 3000));
+    const thread = await client.chat.history(runId);
+    expect(thread.map((m) => (m.role === 'operator' ? m.text : 'reply'))).toEqual([
+      'hello', 'reply', 'two', 'reply', 'four', 'reply',
+    ]);
+    expect(thread.some((m) => m.queued)).toBe(false);
+    expect(await client.chat.queue(runId)).toEqual([]);
+  });
+
+  it('hands what is still queued to the run when planning ends', async () => {
+    const session = await client.sessions.createDraft({ text: 'Pentest https://shop.acme.io' });
+    await client.sessions.update(session.id, { kind: 'network', scope: ['acme.io'], targets: ['https://acme.io'] });
+    await client.chat.send(session.activeRunId!, 'skip the blog');
+    const { run } = await client.sessions.start(session.id);
+    expect(await client.chat.queue(session.activeRunId!)).toEqual([]);
+    expect((await client.chat.history(run.id)).map((m) => m.text)).toEqual(['skip the blog']);
+  });
+
+  it('answers the messages handed to a run one after another, so stop leaves no reply behind', async () => {
+    const session = await client.sessions.createDraft({ text: 'Pentest https://shop.acme.io' });
+    await client.sessions.update(session.id, { kind: 'network', scope: ['acme.io'], targets: ['https://acme.io'] });
+    await client.chat.send(session.activeRunId!, 'two');
+    await client.chat.send(session.activeRunId!, 'three');
+    const { run } = await client.sessions.start(session.id);
+    await client.runs.stop(run.id);
+    await client.chat.stopReply(run.id);
+    await client.chat.stopReply(run.id);
+    await new Promise((r) => setTimeout(r, 2500));
+    expect((await client.chat.history(run.id)).map((m) => (m.role === 'operator' || m.card ? m.text : 'reply'))).toEqual([
+      'two', 'three', 'Stopped.', 'Stopped.',
+    ]);
+  });
+
+  it('keeps the queue in order after the run resumes, except for priority messages', async () => {
+    const runId = 'run-acme-1';
+    await client.runs.stop(runId);
+    await client.chat.send(runId, 'one');
+    expect((await client.chat.send(runId, 'two')).queued).toBe(true);
+    await client.runs.resume(runId);
+    const three = await client.chat.send(runId, 'three');
+    const urgent = await client.chat.send(runId, 'urgent', { priority: true });
+    expect([three.queued, urgent.queued]).toEqual([true, undefined]);
+    expect((await client.chat.queue(runId)).map((m) => m.text)).toEqual(['two', 'three']);
+  });
+
+  it('queues behind a reply that is still being given after the run resumed', async () => {
+    const runId = 'run-acme-1';
+    await client.runs.stop(runId);
+    await client.chat.send(runId, 'one');
+    await client.runs.resume(runId);
+    const two = await client.chat.send(runId, 'two');
+    expect(two.queued).toBe(true);
+    expect((await client.chat.queue(runId)).map((m) => m.text)).toEqual(['two']);
+    await client.chat.sendQueued(runId, two.id);
+    await new Promise((r) => setTimeout(r, 2200));
+    const thread = (await client.chat.history(runId)).map((m) => m.text);
+    expect(thread.slice(thread.indexOf('one'), thread.indexOf('two'))).toContain('Stopped.');
+    expect(thread.some((text) => text.includes('toward: one.'))).toBe(false);
+  });
+
+  it('does not queue messages to a live run behind its own reply', async () => {
+    expect((await client.chat.send('run-acme-1', 'one')).queued).toBeUndefined();
+    expect((await client.chat.send('run-acme-1', 'two')).queued).toBeUndefined();
+  });
+
+  it('names and stops the message being answered, not the newest one', async () => {
+    const session = await client.sessions.createDraft({ text: 'Pentest https://shop.acme.io' });
+    await client.sessions.update(session.id, { kind: 'network', scope: ['acme.io'], targets: ['https://acme.io'] });
+    const two = await client.chat.send(session.activeRunId!, 'two');
+    const three = await client.chat.send(session.activeRunId!, 'three');
+    const { run } = await client.sessions.start(session.id);
+    await client.runs.stop(run.id);
+    expect((await client.chat.replyInProgress(run.id)).messageId).toBe(two.id);
+    await expect(client.chat.stopReply(run.id, three.id)).rejects.toMatchObject({ status: 409 });
+    await client.chat.stopReply(run.id, two.id);
+    expect((await client.chat.replyInProgress(run.id)).messageId).toBe(three.id);
+  });
+
+  it('lets a queued message answer the question the run asked meanwhile', async () => {
+    vi.useFakeTimers();
+    const settle = async <T,>(work: Promise<T>) => {
+      await vi.advanceTimersByTimeAsync(150);
+      return work;
+    };
+    const runId = 'run-acme-1';
+    const unsub = client.chat.subscribe(runId, () => undefined);
+    try {
+      await vi.advanceTimersByTimeAsync(5300);
+      await settle(client.runs.stop(runId));
+      await settle(client.chat.send(runId, 'one'));
+      expect((await settle(client.chat.send(runId, 'two'))).queued).toBe(true);
+      await settle(client.runs.resume(runId));
+      await vi.advanceTimersByTimeAsync(200);
+      expect((await settle(client.runs.get(runId))).waitingForOperator).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(800);
+      expect((await settle(client.runs.get(runId))).waitingForOperator).toBeNull();
+    } finally {
+      unsub();
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers a message sent now before the ones handed to the run', async () => {
+    const session = await client.sessions.createDraft({ text: 'Pentest https://shop.acme.io' });
+    await client.sessions.update(session.id, { kind: 'network', scope: ['acme.io'], targets: ['https://acme.io'] });
+    await client.chat.send(session.activeRunId!, 'two');
+    await client.chat.send(session.activeRunId!, 'three');
+    const { run } = await client.sessions.start(session.id);
+    await client.runs.stop(run.id);
+    const four = await client.chat.send(run.id, 'four');
+    expect(four.queued).toBe(true);
+    await client.chat.sendQueued(run.id, four.id);
+    const said = async () =>
+      (await client.chat.history(run.id)).map((m) =>
+        m.role === 'operator' || m.card ? m.text : `reply to ${/toward: (\w+)\./.exec(m.text)?.[1]}`,
+      );
+    expect(await said()).toEqual(['two', 'three', 'Stopped.', 'four']);
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(await said()).toEqual(['two', 'three', 'Stopped.', 'four', 'reply to four', 'reply to three']);
   });
 });
 
@@ -895,5 +1124,18 @@ describe('demo proxy history', () => {
       targets: ['https://example.com'],
     });
     expect(await c.proxy.history(created.id)).toEqual([]);
+  });
+});
+
+describe('demo interception rules', () => {
+  it('returns rules only for the requested session', async () => {
+    const c = createMockClient();
+    const rule = await c.interceptions.createRule('ses-acme', { pattern: 'nmap' });
+    const acme = await c.interceptions.listRules('ses-acme');
+    const globex = await c.interceptions.listRules('ses-globex');
+    expect(acme).toHaveLength(1);
+    expect(acme[0]!.id).toBe(rule.id);
+    expect(acme[0]!.sessionId).toBe('ses-acme');
+    expect(globex).toEqual([]);
   });
 });

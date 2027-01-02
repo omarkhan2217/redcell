@@ -58,11 +58,63 @@ async def transcribe(rid: str, body: TranscribeInput, s: AsyncSession = Depends(
     return Transcription(text=out.text, model=out.model, cost_usd=out.cost)
 
 
+_LIST_PREFIX = re.compile(r"(?:[-*+]|\d+[.)])[ \t]+")
+_QUOTE_PREFIX = re.compile(r"(?:>[ \t]*)+")
+_ATX_HEADING = re.compile(r"#{1,6}(?:[ \t]+|$)")
+_TABLE_CELL_SEP = re.compile(r"^:?-{1,}:?$")
+
+
+def _is_table_separator(line: str) -> bool:
+    if "|" not in line:
+        return False
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    cells = stripped.split("|")
+    return all(_TABLE_CELL_SEP.match(cell.strip()) for cell in cells)
+
+
+def _clean_line(line: str) -> str:
+    n = len(line)
+    pos = 0
+    prefixes: list[str] = []
+    while pos < n:
+        start = pos
+        while pos < n and line[pos] in " \t":
+            pos += 1
+        quote = _QUOTE_PREFIX.match(line, pos)
+        if quote:
+            pos = quote.end()
+            continue
+        item = _LIST_PREFIX.match(line, pos)
+        if item:
+            prefixes.append(line[start : item.end()])
+            pos = item.end()
+            continue
+        break
+    body = line[pos:]
+    if _is_table_separator(body):
+        return ""
+    heading = _ATX_HEADING.match(body)
+    if heading:
+        rest = body[heading.end() :].rstrip(" \t")
+        trimmed_hashes = rest.rstrip("#")
+        if trimmed_hashes != rest and (not trimmed_hashes or trimmed_hashes[-1] in " \t"):
+            rest = trimmed_hashes.rstrip(" \t")
+        body = rest
+    return "".join(prefixes) + body
+
+
 def _speakable(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"[`*#>|]|(?<!\w)_+|_+(?!\w)", "", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = "\n".join(_clean_line(line) for line in text.split("\n"))
+    text = re.sub(r"[`*|]|(?<!\w)_+|_+(?!\w)", "", text)
     return re.sub(r"\s+", " ", text).strip()[:SPEAK_MAX_CHARS]
 
 
