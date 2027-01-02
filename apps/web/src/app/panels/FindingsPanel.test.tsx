@@ -176,6 +176,23 @@ describe('FindingsPanel', () => {
     expect(useUI.getState().selection).toBeNull();
   });
 
+  it('shows the matching finding count before and after filtering', async () => {
+    show();
+    await screen.findByText('RC-001');
+    const status = screen.getByRole('status');
+    const total = (await h.client.findings.list('ses-acme')).length;
+    expect(total).toBeGreaterThan(1);
+    expect(within(status).getByText(String(total))).toHaveAttribute('aria-hidden', 'true');
+    expect(within(status).getByText(`${total} findings`)).toHaveClass('sr-only');
+
+    fireEvent.change(screen.getByPlaceholderText('Filter findings...'), { target: { value: 'RC-001' } });
+    expect(within(screen.getByRole('status')).getByText(`1 of ${total}`)).toHaveAttribute('aria-hidden', 'true');
+    expect(within(screen.getByRole('status')).getByText(`1 of ${total} findings`)).toHaveClass('sr-only');
+
+    fireEvent.change(screen.getByPlaceholderText('Filter findings...'), { target: { value: '   ' } });
+    expect(within(screen.getByRole('status')).getByText(`0 of ${total}`)).toHaveAttribute('aria-hidden', 'true');
+  });
+
   it('sorts newest first by default and by severity then CVSS when Most severe first is selected', async () => {
     const base = createMockClient();
     h.client = {
@@ -200,5 +217,24 @@ describe('FindingsPanel', () => {
     fireEvent.click(screen.getByText('Newest first'));
     fireEvent.click(within(screen.getByRole('listbox')).getByText('Most severe first'));
     expect(rowIds()).toEqual(['f-crit', 'f-high-top', 'f-high-low', 'f-info']);
+  });
+
+  it('lists capitalized severity labels in the filter dropdown', async () => {
+    show();
+    await screen.findByText('RC-001');
+    const all = await h.client.findings.list('ses-acme');
+    const criticalCount = all.filter((f) => f.severity === 'critical').length;
+    expect(criticalCount).toBeGreaterThan(0);
+    expect(criticalCount).toBeLessThan(all.length);
+
+    fireEvent.click(screen.getByText('All severities'));
+    const listbox = screen.getByRole('listbox');
+    for (const label of ['Critical', 'High', 'Medium', 'Low', 'Info']) {
+      expect(within(listbox).getByRole('button', { name: label })).toBeInTheDocument();
+    }
+    fireEvent.click(within(listbox).getByRole('button', { name: 'Critical' }));
+    await waitFor(() =>
+      expect(within(screen.getByRole('status')).getByText(`${criticalCount} of ${all.length} findings`)).toBeInTheDocument(),
+    );
   });
 });

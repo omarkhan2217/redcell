@@ -15,8 +15,11 @@ from fastapi.testclient import TestClient
 from redcell_core import seed
 from redcell_core.db import engine, session_scope
 from redcell_core.models import Notification, SystemUpdate
+from redcell_core.repositories import ids
 from redcell_core.repositories import settings as settings_repo
 from redcell_core.repositories import system_updates as updates_repo
+from redcell_core.schemas import User
+from redcell_core.security import current_user
 from sqlalchemy import delete, select
 
 NOTES = """Container images on GHCR:
@@ -196,7 +199,8 @@ def test_build_steps_reports_a_skipped_step():
     assert steps[0]["startedAt"] == "t1" and steps[0]["finishedAt"] == "t2"
 
 
-def test_launch_runs_updater_with_state_volume(monkeypatch):
+@pytest.mark.parametrize("update_id", ["upd-0123abcd", ids.new_id("upd")], ids=["old id", "new id"])
+def test_launch_runs_updater_with_state_volume(monkeypatch, update_id):
     monkeypatch.setenv("REDCELL_COMPOSE_DIR", "/srv/redcell")
     monkeypatch.setenv("HOSTNAME", "abc123")
     seen = []
@@ -208,12 +212,12 @@ def test_launch_runs_updater_with_state_volume(monkeypatch):
         return 0, "container-id"
 
     monkeypatch.setattr(updater, "_exec", fake_exec)
-    assert asyncio.run(updater.launch("upd-0123abcd")) is True
+    assert asyncio.run(updater.launch(update_id)) is True
     run = seen[-1]
     assert run[:4] == ("docker", "run", "-d", "--rm")
     assert "redcell_redcell_data:/state" in run and "/srv/redcell:/srv/redcell" in run
     assert run[run.index("-w") + 1] == "/srv/redcell"
-    assert "RC_UPDATE_ID=upd-0123abcd" in run and "RC_COMPOSE_DIR=/srv/redcell" in run
+    assert f"RC_UPDATE_ID={update_id}" in run and "RC_COMPOSE_DIR=/srv/redcell" in run
     with pytest.raises(ValueError):
         asyncio.run(updater.launch("upd-x; rm -rf /"))
 
@@ -675,7 +679,8 @@ def test_update_flow_records_history(monkeypatch):
         assert r.status_code == 200
         uid = r.json()["id"]
         assert launched == [uid]
-        assert c.post("/api/v1/system/update").status_code == 409
+        again = c.post("/api/v1/system/update")
+        assert (again.status_code, again.json()["detail"]) == (409, "An update is already in progress.")
         st = c.get("/api/v1/system/update/status").json()
         assert st["update"]["status"] == "running" and st["update"]["toVersion"] == "0.20.0"
         _write_marks(uid, [("t", "pull", "ok"), ("t", "migrate", "start"), ("t", "migrate", "fail")],
@@ -701,3 +706,19 @@ def test_update_launch_failure_is_recorded(monkeypatch):
         assert c.post("/api/v1/system/update").status_code == 500
         hist = c.get("/api/v1/system/update/history").json()
         assert hist[0]["status"] == "failed" and "Docker daemon" in hist[0]["error"]
+
+
+def test_a_refused_update_says_why_in_a_sentence(monkeypatch):
+    monkeypatch.setenv("REDCELL_VERSION", "0.19.2")
+    monkeypatch.delenv("REDCELL_COMPOSE_DIR", raising=False)
+    _stub_github(monkeypatch)
+    asyncio.run(_boot())
+    with TestClient(app) as c:
+        _login(c)
+        r = c.post("/api/v1/system/update")
+        assert (r.status_code, r.json()["detail"]) == (
+            400, "Updating from the app is not set up on this server. Use the command on the Updates page instead.")
+        monkeypatch.setitem(app.dependency_overrides, current_user,
+                            lambda: User(id="usr-viewer", username="viewer", role="viewer"))
+        r = c.post("/api/v1/system/update")
+        assert (r.status_code, r.json()["detail"]) == (403, "Only an admin can start an update.")
