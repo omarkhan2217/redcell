@@ -1397,6 +1397,26 @@ export function useMobileInfo() {
   return useQuery({ queryKey: ['system', 'mobile'], queryFn: () => api.system.mobile() });
 }
 
+export function useDiskUsage(machine: string, enabled = true) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ['system', 'disk', machine],
+    queryFn: () => api.system.diskUsage(machine),
+    enabled,
+    retry: false,
+  });
+}
+
+export function useCleanUpDisk() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { handled: true },
+    mutationFn: ({ machine, images }: { machine: string; images: string[] }) => api.system.cleanUpDisk(machine, images),
+    onSettled: (_r, _e, { machine }) => qc.invalidateQueries({ queryKey: ['system', 'disk', machine] }),
+  });
+}
+
 export function useFiles(sessionId: string | null) {
   const api = useApi();
   return useQuery({

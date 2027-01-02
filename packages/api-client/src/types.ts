@@ -1010,6 +1010,41 @@ export interface ImageInfo {
   detail: string;
 }
 
+export interface DiskSpace {
+  total: number;
+  used: number;
+  free: number;
+}
+
+export type DiskImageState = 'in_use' | 'old' | 'unused';
+
+export interface DiskImage {
+  id: string;
+  repository: string;
+  tags: string[];
+  version?: string | null;
+  size: number;
+  createdAt?: string | null;
+  state: DiskImageState;
+  reason: string;
+}
+
+export interface DiskUsage {
+  machine: string;
+  reachable: boolean;
+  error?: string | null;
+  note?: string | null;
+  disk?: DiskSpace | null;
+  images: DiskImage[];
+  cleanupBlocked?: string | null;
+}
+
+export interface DiskCleanupResult {
+  removed: DiskImage[];
+  failed: { image: DiskImage; reason: string }[];
+  reclaimed?: number | null;
+}
+
 export interface FeatureAvailability {
   available: boolean;
   reason: string;

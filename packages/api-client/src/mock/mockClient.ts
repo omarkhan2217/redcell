@@ -49,6 +49,7 @@ import { roundHalfEvenOneDecimal } from '../cvss';
 import { makeFixtures, shellLines } from './fixtures';
 import { createContextMock } from './mockContext';
 import { createKnowledgeMock, knowledgeEvents, mockKnowledge } from './mockKnowledge';
+import { createMockDisk } from './mockDisk';
 import { createMockSystem } from './mockSystem';
 
 const delay = (ms = 140) => new Promise<void>((r) => setTimeout(r, ms));
@@ -2503,7 +2504,13 @@ export function createMockClient(): ApiClient {
         return `ws://mock/api/v1/ws/device/${sessionId}`;
       },
     },
-    system: createMockSystem(),
+    system: {
+      ...createMockSystem(),
+      ...createMockDisk({
+        server: (id) => db.servers.find((s) => s.id === id),
+        liveRuns: (machine) => liveRunsOn(db, machine),
+      }),
+    },
     reconnectLive() {},
     notifications: (() => {
       const iso = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
@@ -2658,6 +2665,19 @@ export function createMockClient(): ApiClient {
 }
 
 const LIVE_RUN_STATUSES: Run['status'][] = ['queued', 'running', 'paused'];
+
+function liveRunsOn(db: ReturnType<typeof makeFixtures>, machine: string): number {
+  return db.runs.filter((run) => {
+    if (!LIVE_RUN_STATUSES.includes(run.status)) return false;
+    const session = db.sessions.find((s) => s.id === run.sessionId);
+    const machines = (session?.servers ?? []).map((s) => s.serverId);
+    if (session?.serverId) machines.push(session.serverId);
+    const elsewhere =
+      !!session?.serverId ||
+      (session?.servers ?? []).some((s) => s.role === 'execution' || (session?.kind === 'mobile' && s.role === 'mobile'));
+    return elsewhere ? machines.includes(machine) : machine === 'host' || machines.includes(machine);
+  }).length;
+}
 
 function withRunningSessions(db: ReturnType<typeof makeFixtures>, server: Server): Server {
   const live = new Set(db.runs.filter((r) => LIVE_RUN_STATUSES.includes(r.status)).map((r) => r.sessionId));

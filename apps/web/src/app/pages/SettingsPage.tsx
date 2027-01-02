@@ -3,6 +3,7 @@ import type { ProviderCatalogEntry, Settings } from '@redcell/api-client';
 import {
   useCapabilities,
   useClearNgrokToken,
+  useMe,
   useModelCatalog,
   useNgrokStatus,
   useProviderKeys,
@@ -24,6 +25,7 @@ import { Switch } from '@/components/ui/Switch';
 import { useUI } from '@/store/ui';
 import { oneOf, useUrlState } from '@/lib/urlState';
 import { notifyPermission, requestNotifyPermission, type NotifyPermission } from '@/lib/notify';
+import { DiskUsage } from './DiskUsage';
 import { EmbeddingModel } from './EmbeddingModel';
 import { HelperModels } from './HelperModels';
 import { ContextLimits } from './ContextLimits';
@@ -34,7 +36,7 @@ import { errorDetail } from '@/lib/errors';
 import { followUntouched } from '@/lib/followUntouched';
 import { NOT_IN_CATALOG, modelMetaText } from '@/lib/modelMeta';
 
-const TAB_IDS = ['providers', 'execution', 'scope', 'branding', 'notifications', 'integrations'] as const;
+const TAB_IDS = ['providers', 'execution', 'scope', 'branding', 'notifications', 'integrations', 'disk'] as const;
 type Tab = (typeof TAB_IDS)[number];
 
 const TABS: { id: Tab; label: string }[] = [
@@ -44,6 +46,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'branding', label: 'Report branding' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'integrations', label: 'Integrations' },
+  { id: 'disk', label: 'Disk usage' },
 ];
 
 const NOTIF_CATEGORIES: { key: keyof Settings['notifications']; label: string; desc: string }[] = [
@@ -65,6 +68,7 @@ const NOTIF_CATEGORIES: { key: keyof Settings['notifications']; label: string; d
 ];
 
 export function SettingsPage() {
+  const { data: me } = useMe();
   const settingsQuery = useSettings();
   const { data: initial } = settingsQuery;
   const providersQuery = useProviders();
@@ -211,7 +215,7 @@ export function SettingsPage() {
     <div className="wrap" data-unsaved={ngrokInput !== '' || JSON.stringify(draft) !== JSON.stringify(saved)}>
       <div className="settings">
         <div className="subnav">
-          {TABS.map((t) => (
+          {TABS.filter((t) => t.id !== 'disk' || !me || me.role === 'admin').map((t) => (
             <button type="button" key={t.id} className={tab === t.id ? 'on' : ''} aria-pressed={tab === t.id} onClick={() => setTab(t.id)}>
               {t.label}
             </button>
@@ -626,6 +630,8 @@ export function SettingsPage() {
               </div>
             </div>
           )}
+
+          {tab === 'disk' && <DiskUsage />}
         </div>
       </div>
 

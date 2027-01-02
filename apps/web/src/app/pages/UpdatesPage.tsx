@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import type { ImageInfo, ReleaseNote, UpdateCheck, UpdateChecks, UpdateRecord } from '@redcell/api-client';
 import {
   useCheckReleases,
@@ -277,6 +278,11 @@ function UpdateCard({
                   <div>
                     <div className="ft">{c.title}</div>
                     <div className="fd">{c.detail}</div>
+                    {c.key === 'disk' && c.level === 'warn' ? (
+                      <Link className="upd-disk-link" to="/settings?tab=disk">
+                        See disk usage
+                      </Link>
+                    ) : null}
                   </div>
                   <CheckBadge level={c.level} />
                 </div>

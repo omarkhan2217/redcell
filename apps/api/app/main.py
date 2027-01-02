@@ -20,6 +20,7 @@ from . import background, default_plugins
 from .routers import (
     auth,
     chat_media,
+    disk,
     files,
     infra,
     interceptions,
@@ -90,7 +91,7 @@ def create_app() -> FastAPI:
 
     prefix = settings.api_prefix
     for r in (auth.router, planning.router, resources.router, settings_router.router, infra.router,
-              files.router, reports.router, system.router,
+              files.router, reports.router, system.router, disk.router,
               notifications.router, interceptions.router, memory.router, skills.router,
               plugins.router, vpn.router,
               chat_media.router, ws.router):

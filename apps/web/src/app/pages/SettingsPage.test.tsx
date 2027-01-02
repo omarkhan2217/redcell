@@ -17,10 +17,11 @@ const h = vi.hoisted(() => {
   const mutation = { mutateAsync: async () => undefined, isPending: false };
   const removeKey = { mutateAsync: vi.fn(async (_providerId?: string) => undefined), isPending: false };
   const clearNgrok = { mutateAsync: vi.fn(async (_none?: undefined) => undefined), isPending: false };
-  return { settings, mutation, removeKey, clearNgrok, keys: [] as unknown[], ngrok: false };
+  return { settings, mutation, removeKey, clearNgrok, keys: [] as unknown[], ngrok: false, role: 'admin' };
 });
 
 vi.mock('@/features/hooks', () => ({
+  useMe: () => ({ data: { id: 'u', username: 'admin', role: h.role } }),
   useSettings: () => ({ data: h.settings }),
   useProviders: () => ({ data: [{ id: 'openai', label: 'OpenAI', models: ['gpt'], needsKey: true }] }),
   useProviderKeys: () => ({ data: h.keys }),

@@ -6,7 +6,7 @@ from sqlalchemy import case, cast, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Event, Run, Session
+from ..models import Event, Run, Session, SessionServer
 from ..run_names import default_run_name
 from . import ids
 
@@ -48,6 +48,31 @@ async def recent(s: AsyncSession, limit: int) -> list[tuple[Run, str, str]]:
 async def live_for_session(s: AsyncSession, sid: str) -> list[Run]:
     stmt = select(Run).where(Run.session_id == sid, Run.status.in_(LIVE_STATUSES))
     return list((await s.scalars(stmt)).all())
+
+
+def machines_of(kind: str, server_id: str | None, attached: list[tuple[str, str]]) -> set[str | None]:
+    """The servers a session's runs work on. None stands for the host REDCELL itself runs on."""
+    roles = {role for _, role in attached}
+    machines: set[str | None] = {sid for sid, _ in attached}
+    if server_id:
+        machines.add(server_id)
+    elif "execution" not in roles and not (kind == "mobile" and "mobile" in roles):
+        machines.add(None)
+    return machines
+
+
+async def live_on_machine(s: AsyncSession, server_id: str | None) -> int:
+    """How many live runs work on this server, or on REDCELL's own host when it is None."""
+    rows = (await s.execute(
+        select(Run.session_id, Session.kind, Session.server_id)
+        .join(Session, Session.id == Run.session_id, isouter=True)
+        .where(Run.status.in_(LIVE_STATUSES)))).all()
+    attached: dict[str, list[tuple[str, str]]] = {}
+    if rows:
+        links = select(SessionServer).where(SessionServer.session_id.in_({r.session_id for r in rows}))
+        for link in (await s.scalars(links)).all():
+            attached.setdefault(link.session_id, []).append((link.server_id, link.role))
+    return sum(server_id in machines_of(r.kind or "", r.server_id, attached.get(r.session_id, [])) for r in rows)
 
 
 async def live_ids_for_sessions(s: AsyncSession, sids: list[str]) -> dict[str, list[str]]:

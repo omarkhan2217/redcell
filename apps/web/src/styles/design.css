@@ -2242,6 +2242,51 @@ svg.chart {
 .upd-hist-err td {
   padding-top: 0;
 }
+.upd-disk-link {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--acc);
+}
+.disk-machine {
+  max-width: 340px;
+}
+.disk-down {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.disk-images {
+  margin-top: 12px;
+}
+.disk-images th:first-child,
+.disk-images td:first-child {
+  padding-left: 0;
+}
+.disk-images th:last-child,
+.disk-images td:last-child {
+  padding-right: 0;
+}
+.disk-images .nn {
+  overflow-wrap: anywhere;
+}
+.disk-going {
+  max-height: 40vh;
+  overflow-y: auto;
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+}
+.disk-going li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.disk-going li:last-child {
+  border-bottom: 1px solid var(--line-soft);
+}
 
 .rc-cell {
   fill: currentcolor;

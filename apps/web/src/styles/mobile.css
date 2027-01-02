@@ -576,6 +576,24 @@
 :where(.rc-phone) .upd-actions .btn {
   justify-content: center;
 }
+:where(.rc-phone) .upd-disk-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--rc-tap-min);
+  margin-top: 0;
+}
+:where(.rc-phone) .disk-space {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+:where(.rc-phone) .disk-machine {
+  max-width: none;
+}
+:where(.rc-phone) .disk-going {
+  max-height: none;
+}
+:where(.rc-phone) .disk-down {
+  flex-wrap: wrap;
+}
 :where(.rc-phone) .upd-rel-b {
   padding-left: 0;
 }

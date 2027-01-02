@@ -19,6 +19,8 @@ The Updates page shows the running version and, when available, the latest relea
 - Update history, stored in the `system_updates` table: when, from and to which version, who started it, the result and the error.
 - The Kali and mobile images in use next to the versions this release expects (`docker/kali/VERSION` and `docker/mobile/VERSION`, shipped in the api image). Only the images on this server are checked, not the ones on attached servers.
 
+A low disk space warning links to Settings, Disk usage, where an admin can [remove old images](DEPLOY.md#old-images).
+
 When the install can't update itself (no `REDCELL_COMPOSE_DIR`, no Docker, or a dev build), the page shows the shell commands below instead of the button.
 
 A notification is sent once per new release, under the New releases setting in Settings, Notifications.

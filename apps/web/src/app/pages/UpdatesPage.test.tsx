@@ -95,6 +95,23 @@ describe('UpdatesPage', () => {
     expect(await screen.findByText(/merge repeated findings/)).toBeInTheDocument();
   });
 
+  it('links a low disk space warning to the disk usage tab', async () => {
+    localStorage.setItem('rc-mock-low-disk', '1');
+    try {
+      renderPage();
+      expect(await screen.findByText('Low disk space: 3.4 GB free')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'See disk usage' })).toHaveAttribute('href', '/settings?tab=disk');
+    } finally {
+      localStorage.removeItem('rc-mock-low-disk');
+    }
+  });
+
+  it('has no disk usage link while there is enough space', async () => {
+    renderPage();
+    expect(await screen.findByText('38.2 GB free')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'See disk usage' })).toBeNull();
+  });
+
   it('lists the pre-update checks and asks before starting', async () => {
     const update = vi.spyOn(h.client.system, 'update');
     renderPage();

@@ -93,6 +93,8 @@ import type {
   UpdateStatus,
   UpdateRecord,
   ImageInfo,
+  DiskCleanupResult,
+  DiskUsage,
 } from './types';
 
 export type Unsubscribe = () => void;
@@ -374,6 +376,8 @@ export interface ApiClient {
     updateHistory(): Promise<UpdateRecord[]>;
     kali(): Promise<ImageInfo>;
     mobile(): Promise<ImageInfo>;
+    diskUsage(machine: ID): Promise<DiskUsage>;
+    cleanUpDisk(machine: ID, images: ID[]): Promise<DiskCleanupResult>;
   };
   notifications: {
     list(params?: { limit?: number; unread?: boolean; kind?: string }): Promise<NotificationFeed>;

@@ -1,4 +1,5 @@
 import type { ApiClient } from '../client';
+import { mockLowDisk } from './mockDisk';
 import type { ReleaseNote, UpdateRecord, UpdateStep } from '../types';
 
 const delay = (ms = 140) => new Promise<void>((r) => setTimeout(r, ms));
@@ -68,7 +69,7 @@ const RELEASES: ReleaseNote[] = [
   note('0.0.9', 31, '1.0.0', ['chore: early preview']),
 ];
 
-export function createMockSystem(): ApiClient['system'] {
+export function createMockSystem(): Omit<ApiClient['system'], 'diskUsage' | 'cleanUpDisk'> {
   const latest = RELEASES[0]!;
   let installed = '0.3.2';
   let toolsRefreshed = false;
@@ -228,7 +229,9 @@ export function createMockSystem(): ApiClient['system'] {
         target: latest.tag,
         checks: [
           { key: 'runs', level: 'warn', title: '1 run in progress', detail: 'The worker restarts during the update, so running work stops. Finish or stop it first.' },
-          { key: 'disk', level: 'ok', title: '38.2 GB free', detail: 'Enough room to download the new images.' },
+          mockLowDisk()
+            ? { key: 'disk', level: 'warn', title: 'Low disk space: 3.4 GB free', detail: 'The new images need a few GB. Free up space if you can (under 5 GB is tight).' }
+            : { key: 'disk', level: 'ok', title: '38.2 GB free', detail: 'Enough room to download the new images.' },
           { key: 'migration', level: 'warn', title: 'Includes 1 database migration', detail: 'The database is upgraded during the update. Take a backup first, since going back to the old version afterwards is not automatic.' },
         ],
       };

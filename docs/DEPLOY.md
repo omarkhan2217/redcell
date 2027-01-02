@@ -41,7 +41,13 @@ Stored files (reports, loot, uploads) are streamed through the API, so SeaweedFS
 
 The stack needs about 3.5 GB for its images. The Kali image is a 2.8 GB download and takes about 8 GB once unpacked. It is not part of the install: the first run downloads it, so a small disk can pass the install and fail on the first run. Mobile sessions download a second image of 2.1 GB, which is also larger once unpacked. The database, uploaded files and reports come on top.
 
-`deploy.sh` checks the free space before it starts. It warns below 20 GB, or below 5 GB when the Kali image is already there, and asks whether to continue when it runs with questions. If a run cannot download an image because the disk is full, the run stops and says so. Remove old images with `docker image prune -a`, which deletes every image that no container uses, including the Kali image when no run is active.
+`deploy.sh` checks the free space before it starts. It warns below 20 GB, or below 5 GB when the Kali image is already there, and asks whether to continue when it runs with questions. If a run cannot download an image because the disk is full, the run stops and says so. To get space back, see [Old images](#old-images).
+
+### Old images
+
+Each update leaves the images of the version before it on the disk. **Settings > Disk usage** shows the free space and the REDCELL images on this host and on each attached server, and an admin can remove the old ones there. It never removes an image a container uses, one the current release expects, or one that is not REDCELL's, and it waits until no run uses the machine. Volumes are not touched.
+
+From a shell, `docker image prune -a` deletes every image that no container uses, including the Kali image when no run is active and images that have nothing to do with REDCELL.
 
 ### Small servers
 

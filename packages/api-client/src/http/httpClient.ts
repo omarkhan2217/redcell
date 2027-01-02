@@ -487,6 +487,8 @@ export function createHttpClient(baseUrl: string, rawWsUrl: string, options: Htt
       updateHistory: () => req('/system/update/history'),
       kali: () => req('/system/kali'),
       mobile: () => req('/system/mobile'),
+      diskUsage: (machine) => req(`/system/disk/${encodeURIComponent(machine)}`),
+      cleanUpDisk: (machine, images) => req(`/system/disk/${encodeURIComponent(machine)}/cleanup`, json({ images })),
     },
     notifications: {
       list: (params) => req(`/notifications${qs(params)}`),
