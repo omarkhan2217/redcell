@@ -274,6 +274,7 @@ class LiveRunner(
                 await self._close_agents(outcome)
                 await self._forget_if_deleted()
         if self._learn_due:
+            await liveness.release_session(self.session_id, self.run_id)
             await self._learn_from_run()
 
     async def _forget_if_deleted(self) -> None:

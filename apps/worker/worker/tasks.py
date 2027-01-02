@@ -21,6 +21,7 @@ _log = get_logger("worker.tasks")
 LOST_RUN = "The worker behind this run is gone. It crashed, or the run passed the 24 hour limit."
 RETEST_CONCURRENCY = 5
 PLANNING_RETRY = 10
+SESSION_RETRY = 5
 RETEST_BROKEN = "Some retests could not finish, see the worker log."
 _VERDICT = re.compile(
     r"\b(?P<non>non[-\s\u2010-\u2013]?)?(?P<verdict>reproducible|fixed|inconclusive)\b(?P<asked>\s*\?)?",
@@ -97,6 +98,16 @@ async def _check_owner_later(redis_client, run_id: str) -> None:
             "run_engagement", run_id, True, _defer_by=liveness.TAKEOVER_AFTER))
 
 
+async def _take_session(redis_client, run_id: str) -> bool:
+    try:
+        async with session_scope() as s:
+            run = await runs_repo.get(s, run_id)
+    except Exception:
+        _log.exception("could not look up the session of run %s", run_id)
+        return False
+    return run is None or await liveness.hold_session(run.session_id, run_id, redis_client)
+
+
 async def run_engagement(ctx, run_id: str, owner_checked: bool = False) -> None:
     """Run the engagement if no other worker owns it. A job that finds an owner looks once more after that
     lease would have expired, so a dead worker's lease never leaves the run without a job."""
@@ -109,6 +120,12 @@ async def run_engagement(ctx, run_id: str, owner_checked: bool = False) -> None:
                 _log.info("run %s already has an owner, skipping this job", run_id)
                 if not owner_checked or await liveness.has_restart(run_id, redis_client):
                     await _check_owner_later(redis_client, run_id)
+                return
+            if not await _take_session(redis_client, run_id):
+                _log.info("run %s waits for the previous run of its session to finish", run_id)
+                if redis_client is not None:
+                    await steer.until_redis_answers(lambda: redis_client.enqueue_job(
+                        "run_engagement", run_id, _defer_by=SESSION_RETRY))
                 return
             lease_token = lease.token
             await liveness.clear_restart(run_id, redis_client, except_token=lease_token)

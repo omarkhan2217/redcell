@@ -1,10 +1,15 @@
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
+from arq import create_pool
+from redcell_core import liveness
 from redcell_core.bus import bus, events_channel
 from redcell_core.config import settings
 from redcell_core.db import SessionLocal, session_scope
+from redcell_core.engine.runner import LiveRunner
+from redcell_core.queue import redis_settings
 from redcell_core.repositories import runs as runs_repo
 from redcell_core.repositories import sessions as sessions_repo
 from worker import tasks
@@ -91,6 +96,78 @@ async def test_a_job_waits_for_the_resume_that_queued_it(monkeypatch, committed)
         run = await runs_repo.get(s, rid)
     assert started == ([rid] if committed else [])
     assert run.status == ("running" if committed else "stopped")
+
+
+@pytest.fixture
+async def pool():
+    pool = await create_pool(redis_settings())
+    pool.enqueue_job = AsyncMock()
+    yield pool
+    await pool.aclose()
+
+
+async def _next_run(first, status="queued"):
+    async with session_scope() as s:
+        sid = (await runs_repo.get(s, first)).session_id
+        run = await runs_repo.create(s, {"session_id": sid, "name": "next", "status": status,
+                                         "phase": "Recon", "model": "kimi-k3"})
+        return sid, run.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_a_run_waits_until_the_stopped_run_of_its_session_has_cleaned_up(monkeypatch, pool, resumed):
+    started = _record_starts(monkeypatch)
+    first = await _run_with_status("stopped")
+    sid, second = await _next_run(first, "stopped" if resumed else "queued")
+    async with liveness.owning(first, pool):
+        assert await liveness.hold_session(sid, first, pool)
+        async with SessionLocal() as s:
+            if resumed:
+                assert await runs_repo.change_status(s, second, "running", allowed=("stopped",))
+            await asyncio.wait_for(run_engagement({"redis": pool}, second), timeout=5)
+            await s.commit()
+        assert started == []
+        pool.enqueue_job.assert_awaited_once_with("run_engagement", second, _defer_by=tasks.SESSION_RETRY)
+    await run_engagement({"redis": pool}, second)
+    assert started == [second]
+
+
+@pytest.mark.asyncio
+async def test_a_session_is_free_for_its_last_run_and_once_that_run_has_no_engine(monkeypatch, pool):
+    started = _record_starts(monkeypatch)
+    first = await _run_with_status("queued")
+    _, second = await _next_run(first)
+    for rid in (first, first, second):
+        await run_engagement({"redis": pool}, rid)
+    assert started == [first, first, second]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_run_keeps_its_job_when_the_database_does_not_answer(monkeypatch, pool):
+    rid = await _run_with_status("queued")
+    monkeypatch.setattr(runs_repo, "get", AsyncMock(side_effect=OSError("connection refused")))
+    await run_engagement({"redis": pool}, rid)
+    pool.enqueue_job.assert_awaited_once_with("run_engagement", rid, _defer_by=tasks.SESSION_RETRY)
+
+
+@pytest.mark.asyncio
+async def test_a_finished_run_leaves_its_session_before_it_learns(monkeypatch):
+    first = await _run_with_status("completed")
+    sid, second = await _next_run(first)
+    runner = LiveRunner(bus, first)
+    runner.session_id, runner._learn_due = sid, True
+    free = []
+
+    async def learn():
+        free.append(await liveness.hold_session(sid, second))
+
+    monkeypatch.setattr(runner, "_run", AsyncMock(return_value="done"))
+    monkeypatch.setattr(runner, "_learn_from_run", learn)
+    async with liveness.owning(first):
+        assert await liveness.hold_session(sid, first)
+        await runner.run()
+    assert free == [True]
 
 
 @pytest.mark.asyncio

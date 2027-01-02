@@ -127,6 +127,7 @@ def fake_redis(monkeypatch):
 
     monkeypatch.setattr(liveness, "_r", client)
     monkeypatch.setattr(liveness, "Job", _FakeJob)
+    monkeypatch.setattr(runs_repo, "get", AsyncMock(return_value=None))
     monkeypatch.setattr(liveness, "_here", set())
     if hasattr(liveness, "_owned"):
         monkeypatch.setattr(liveness, "_owned", {})

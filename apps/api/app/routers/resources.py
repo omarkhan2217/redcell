@@ -1399,6 +1399,8 @@ _RESUMABLE_STATUSES = ("paused", "stopped", "failed")
 _STEER_LOST = "The message could not be queued for the run. Please send it again."
 _RESUME_LOST = "The run could not be resumed. Please try again."
 _OUT_OF_TOKENS = "This run has used its token budget. Start a new run to carry on."
+_OTHER_RUN_LIVE = ("This session already has a run in progress. Stop it or wait for it to finish, then send your "
+                   "message again.")
 
 
 async def _queue_directive(rid: str, text: str, *, attachments: list[dict] | None,
@@ -1473,18 +1475,27 @@ async def _answer_chat(rid: str, text: str, *,
         if continuing and runs_repo.over_budget(run.tokens, run.budget_tokens):
             await _post_assistant_line(rid, _OUT_OF_TOKENS, answers=message_id)
             return
-        if continuing and not await keep(result.get("instruction") or text):
+        if not continuing:
+            await _post_assistant_line(rid, result.get("text") or "(no response)", answers=message_id)
             return
-        await _post_assistant_line(rid, result.get("text") or "(no response)", answers=message_id)
-        if continuing:
-            async with session_scope() as s:
-                transitioned = await runs_repo.start_if_not_running(s, rid)
-            if transitioned:
-                if await liveness.has_owner(rid):
-                    await liveness.mark_restart(rid)
-                await queue.enqueue("run_engagement", rid)
-            else:
-                await bus.publish_json(control_channel(rid), {"action": "interrupt"})
+        async with session_scope() as s:
+            await _lock_session(s, run.session_id)
+            if any(r.id != rid for r in await runs_repo.live_for_session(s, run.session_id)):
+                if queued and message_id:
+                    await steer.ack_steer(rid, [d["id"] for d in await steer.read_steer(rid)
+                                                if d.get("message_id") == message_id])
+                await _post_assistant_line(rid, _OTHER_RUN_LIVE, answers=message_id)
+                return
+            if not await keep(result.get("instruction") or text):
+                return
+            await _post_assistant_line(rid, result.get("text") or "(no response)", answers=message_id)
+            transitioned = await runs_repo.start_if_not_running(s, rid)
+        if transitioned:
+            if await liveness.has_owner(rid):
+                await liveness.mark_restart(rid)
+            await queue.enqueue("run_engagement", rid)
+        else:
+            await bus.publish_json(control_channel(rid), {"action": "interrupt"})
     except Exception:
         get_logger("api.chat").exception("chat answer failed for run %s", rid)
         try:

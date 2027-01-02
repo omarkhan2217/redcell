@@ -203,3 +203,55 @@ def test_chat_still_restarts_a_run_with_tokens_left(monkeypatch, budget_tokens):
     assert status == "running"
     assert texts == ["On it. Reopening the run."]
     assert calls["enqueued"] == ["run_engagement"] and calls["steers"] == ["keep going"]
+
+
+@pytest.mark.parametrize("other", ["queued", "running", "paused"])
+def test_chat_does_not_reopen_a_run_while_another_run_of_its_session_is_live(monkeypatch, other):
+    calls = _budget_setup(monkeypatch, CONTINUE)
+
+    async def body():
+        rid = await _make_run("completed")
+        async with session_scope() as s:
+            sid = (await runs_repo.get(s, rid)).session_id
+            await runs_repo.create(s, {"session_id": sid, "name": "next", "status": other, "model": "kimi-k3"})
+        await resources._answer_chat(rid, "keep going")
+        async with session_scope() as s:
+            status = (await runs_repo.get(s, rid)).status
+            rows = await chat_repo.list_for_run(s, rid, role="assistant")
+        await engine.dispose()
+        return status, [r.text for r in rows]
+
+    status, texts = asyncio.run(body())
+    assert status == "completed"
+    assert texts == [resources._OTHER_RUN_LIVE]
+    assert calls["enqueued"] == [] and calls["steers"] == [] and calls["controls"] == []
+
+
+def test_a_message_refused_for_another_live_run_leaves_no_directive_behind(monkeypatch):
+    _budget_setup(monkeypatch, CONTINUE)
+    removed = []
+
+    async def fake_read(rid):
+        return [{"id": "d-earlier", "message_id": "msg-earlier"}, {"id": "d-refused", "message_id": "msg-refused"}]
+
+    async def fake_ack(rid, ids):
+        removed.extend(ids)
+        return True
+
+    monkeypatch.setattr(resources.steer, "read_steer", fake_read)
+    monkeypatch.setattr(resources.steer, "ack_steer", fake_ack)
+
+    async def body():
+        rid = await _make_run("completed")
+        async with session_scope() as s:
+            sid = (await runs_repo.get(s, rid)).session_id
+            await runs_repo.create(s, {"session_id": sid, "name": "next", "status": "running", "model": "kimi-k3"})
+        await resources._answer_chat(rid, "test the login form", playbooks=["SQL injection testing"], queued=True,
+                                     message_id="msg-refused")
+        async with session_scope() as s:
+            status = (await runs_repo.get(s, rid)).status
+        await engine.dispose()
+        return status
+
+    assert asyncio.run(body()) == "completed"
+    assert removed == ["d-refused"]

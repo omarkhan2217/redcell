@@ -25,6 +25,7 @@ LEASE_RENEW = 20
 LEASE_MARGIN = 10
 TAKEOVER_AFTER = LEASE_TTL + 5
 RESTART_EXPIRES = 3600
+SESSION_EXPIRES = 25 * 3600
 REDIS_ANSWER = 5
 REDIS_RETRY = 2
 _CHECK_KEY = "run-lost-check"
@@ -36,6 +37,12 @@ redis.call('set', KEYS[1], ARGV[1], 'ex', ARGV[2])
 return 1
 """
 _RELEASE_OWNER = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
+_HOLD_SESSION = """
+local holder = redis.call('get', KEYS[1])
+if holder and holder ~= ARGV[1] and redis.call('exists', ARGV[2] .. holder) == 1 then return 0 end
+redis.call('set', KEYS[1], ARGV[1], 'ex', ARGV[3])
+return 1
+"""
 _MARK_RESTART = "local cur = redis.call('get', KEYS[1]); if cur then redis.call('set', KEYS[2], cur, 'ex', ARGV[1]); return 1 end; return 0"
 _TAKE_RESTART = "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('del', KEYS[1]); return 1 end; return 0"
 _CLEAR_STALE_RESTART = "local cur = redis.call('get', KEYS[1]); if cur and cur ~= ARGV[1] then return redis.call('del', KEYS[1]) end; return 0"
@@ -85,6 +92,10 @@ def _owner_key(run_id: str) -> str:
 
 def _restart_key(run_id: str) -> str:
     return f"run-restart:{run_id}"
+
+
+def _session_key(session_id: str) -> str:
+    return f"session-run:{session_id}"
 
 
 def _suspect_key(run_id: str) -> str:
@@ -154,6 +165,23 @@ async def has_owner(run_id: str, r=None) -> bool:
         return True
     client = _client(r)
     return bool(await client.exists(_owner_key(run_id)))
+
+
+async def hold_session(session_id: str, run_id: str, r=None) -> bool:
+    """Take the session's container for this run. False while the engine of another run still works in it,
+    which a stopped run does until it has cleaned up. Waits while Redis is down."""
+    client = _client(r)
+    return await until_redis_answers(lambda: client.eval(
+        _HOLD_SESSION, 1, _session_key(session_id), run_id, _owner_key(""), SESSION_EXPIRES)) == 1
+
+
+async def release_session(session_id: str, run_id: str, r=None) -> None:
+    client = _client(r)
+    try:
+        async with asyncio.timeout(REDIS_ANSWER):
+            await client.eval(_RELEASE_OWNER, 1, _session_key(session_id), run_id)
+    except Exception as exc:
+        get_logger("liveness").warning("could not release the session of run %s: %s", run_id, exc)
 
 
 async def mark_restart(run_id: str, r=None) -> bool:
